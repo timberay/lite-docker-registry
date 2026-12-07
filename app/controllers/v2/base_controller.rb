@@ -49,15 +49,12 @@ class V2::BaseController < ActionController::API
   end
 
   def authenticate_v2_basic!
-    email, raw = ActionController::HttpAuthentication::Basic.user_name_and_password(request)
-    raise Auth::Unauthenticated if email.blank? || raw.blank?
+    result = Auth::V2Credentials.verify(request)
+    return render_v2_challenge unless result
 
-    result = Auth::PatAuthenticator.new.call(email: email, raw_token: raw)
     @current_user = result.user
     @current_pat  = result.pat
     result.pat.update_column(:last_used_at, Time.current)
-  rescue Auth::Unauthenticated, Auth::PatInvalid
-    render_v2_challenge
   end
 
   def render_v2_challenge
