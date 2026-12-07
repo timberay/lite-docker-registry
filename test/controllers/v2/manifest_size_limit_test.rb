@@ -98,17 +98,26 @@ class V2::ManifestSizeLimitTest < ActionDispatch::IntegrationTest
     assert_operator input.bytes_read, :<=, LIMIT + 1
   end
 
-  # Puma removes Transfer-Encoding and sets CONTENT_LENGTH after de-chunking,
-  # so the app does not see this in deployment. When a server passes it
-  # through, Rails' own parameter logging reads the whole body before the
-  # action (ActionDispatch::Request#content_length); the cap still holds.
-  test "a body that the framework already read under Transfer-Encoding is still capped" do
+  # A server that passes Transfer-Encoding through would otherwise let Rails'
+  # parameter logging read the whole body before the action
+  # (ActionDispatch::Request#content_length), so the cap must hold there too.
+  test "a chunked body is read at most to the limit plus one byte" do
     input = CountingInput.new(LIMIT * 3)
 
     status, body = call_app(@repo_name, input, "HTTP_TRANSFER_ENCODING" => "chunked")
 
     assert_equal 413, status
     assert_equal "MANIFEST_INVALID", JSON.parse(body)["errors"][0]["code"]
+    assert_operator input.bytes_read, :<=, LIMIT + 1
+  end
+
+  test "a chunked body of exactly the limit is stored byte for byte" do
+    manifest = manifest_of_size(LIMIT)
+
+    status, = call_app(@repo_name, StringIO.new(manifest), "HTTP_TRANSFER_ENCODING" => "chunked")
+
+    assert_equal 201, status
+    assert_equal manifest, Manifest.find_by!(digest: DigestCalculator.compute(manifest)).payload
   end
 
   test "an understated length does not let an oversized body through" do

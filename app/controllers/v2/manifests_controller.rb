@@ -14,6 +14,16 @@ class V2::ManifestsController < V2::BaseController
   # the MANIFEST_INVALID code keeps SIZE_INVALID for length mismatches.
   rescue_from Registry::ManifestTooLarge, with: ->(e) { render_error("MANIFEST_INVALID", e.message, 413) }
 
+  # Runs before the framework logs the request parameters. With a
+  # Transfer-Encoding header, that logging calls request.content_length,
+  # which reads the whole body before #update can cap it. Dropping the
+  # header here does what Puma does after de-chunking; the body stays in
+  # rack.input and #read_manifest_body! reads it with its bounded read.
+  def process_action(*)
+    request.delete_header("HTTP_TRANSFER_ENCODING") if action_name == "update"
+    super
+  end
+
   def show
     repository = find_repository!
     manifest = find_manifest!(repository, params[:reference])
