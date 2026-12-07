@@ -345,6 +345,27 @@ class V2::ManifestsControllerTest < ActionDispatch::IntegrationTest
 
   # Tag protection tests — protected_repo and its tag set up inline in each test
 
+  test "a protected tag can be created and re-pushed with the same digest, but not replaced or deleted" do
+    @repo.update!(tag_protection_policy: "semver")
+    headers = { "CONTENT_TYPE" => "application/vnd.docker.distribution.manifest.v2+json" }.merge(basic_auth_for)
+
+    put "/v2/#{@repo_name}/manifests/v1.0.0", params: @manifest_payload, headers: headers
+    assert_response 201, "first creation of a protected tag must succeed"
+    digest = response.headers["Docker-Content-Digest"]
+
+    put "/v2/#{@repo_name}/manifests/v1.0.0", params: @manifest_payload, headers: headers
+    assert_response 201, "an equal-digest retry must succeed"
+
+    replacement = push_manifest(@blob_store, @repo_name, [ store_layer(@blob_store, 10) ])
+    put "/v2/#{@repo_name}/manifests/v1.0.0", params: replacement.payload, headers: headers
+    assert_response 409
+    assert_equal "DENIED", JSON.parse(response.body)["errors"].first["code"]
+
+    delete "/v2/#{@repo_name}/manifests/v1.0.0", headers: basic_auth_for
+    assert_response 409
+    assert_equal digest, @repo.tags.find_by!(name: "v1.0.0").manifest.digest
+  end
+
   test "DELETE /v2/:name/manifests/:digest when connected tag is protected returns 409 Conflict with DENIED envelope" do
     repo = Repository.create!(name: "example", tag_protection_policy: "semver", owner_identity: identities(:tonny_google))
     manifest = repo.manifests.create!(digest: "sha256:#{"a" * 64}", media_type: "application/vnd.docker.distribution.manifest.v2+json", payload: "{}", size: 2)

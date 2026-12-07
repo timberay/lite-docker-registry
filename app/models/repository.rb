@@ -113,8 +113,10 @@ class Repository < ApplicationRecord
   # EnforceRetentionPolicyJob (retention skip).
   #
   # @param tag_name [String]
-  # @param new_digest [String, nil] for PUT, the digest being pushed; same
-  #   digest as existing tag is idempotent (CI retry safety) and does not raise.
+  # @param new_digest [String, nil] for PUT, the digest being pushed. The
+  #   first creation of a protected tag and a same-digest retry (CI retry
+  #   safety) do not raise; only replacing it with another digest does.
+  #   Without new_digest (a delete) a protected tag always raises.
   # @param existing_tag [Tag, nil] pass an already-loaded Tag to avoid a
   #   duplicate `tags.find_by(name:)` query when the caller already has it.
   def enforce_tag_protection!(tag_name, new_digest: nil, existing_tag: :unset)
@@ -122,7 +124,7 @@ class Repository < ApplicationRecord
 
     if new_digest
       current = existing_tag.equal?(:unset) ? tags.find_by(name: tag_name) : existing_tag
-      return if current && current.manifest.digest == new_digest
+      return if current.nil? || current.manifest.digest == new_digest
     end
 
     raise Registry::TagProtected.new(tag: tag_name, policy: tag_protection_policy)

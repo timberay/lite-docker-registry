@@ -205,6 +205,13 @@ class RepositoryTest < ActiveSupport::TestCase
     assert_equal({ tag: "v2.0.0", policy: "semver" }, err.detail)
   end
 
+  test "#enforce_tag_protection! for a push of a protected tag that does not exist yet allows the first creation" do
+    setup_enforcement
+    assert_nothing_raised do
+      enforcement_repo.enforce_tag_protection!("v2.0.0", new_digest: "sha256:new")
+    end
+  end
+
   test "#enforce_tag_protection! when tag is protected and existing digest differs raises Registry::TagProtected" do
     setup_enforcement
     assert_raises(Registry::TagProtected) do
