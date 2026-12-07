@@ -42,7 +42,7 @@ Everything runs on a single Rails monolith with SQLite (Solid Cache/Queue/Cable)
 
 - **Docker Registry V2 API** — full `docker push` / `docker pull` support with monolithic & chunked uploads, cross-repo blob mount, HEAD manifest, and Docker-spec-compliant error bodies.
 - **Web UI** — browse repositories and tags, view image config (OS, arch, env, cmd), edit descriptions/maintainers, configure tag protection policies, copy pull commands, and review per-tag change history.
-- **Pull Tracking** — per-manifest pull counts and last-pulled timestamp (surfaced in the UI), plus `PullEvent` audit rows (IP, user agent, tag name) recorded for retention/analysis (not currently shown in the UI).
+- **Pull Tracking** — per-manifest pull counts and last-pulled timestamp (surfaced in the UI), plus `PullEvent` audit rows (IP, user agent, tag name) for authenticated pulls, recorded for retention/analysis (not currently shown in the UI).
 - **Tag Audit Log** — immutable `TagEvent` records for tag create/update/delete with previous and new digests, viewable on the tag history page.
 - **Tag Protection** — four policy modes (`none` / `semver` / `all_except_latest` / `custom_regex`) enforced inside a row-locked transaction, with idempotent push support for CI retry safety.
 - **Garbage Collection** — reference-counted blobs, orphan manifest cleanup, stale upload cleanup.
@@ -151,7 +151,7 @@ variables. TLS, OAuth, and admin-bootstrap details are in [docs/INSTALL.md](docs
 | `RETENTION_MIN_PULL_COUNT` | `5` | Manifests with fewer total pulls than this are eligible |
 | `RETENTION_PROTECT_LATEST` | `true` | Never auto-delete the `latest` tag |
 | `REGISTRY_ADMIN_EMAIL` | _(none)_ | Email granted `admin=true` on first Web UI sign-in |
-| `REGISTRY_ANONYMOUS_PULL` | `true` | Allow `docker pull` (GET/HEAD on `/v2/`) without a token. Defaults to `true` for internal/trusted-network use; set `false` to require a token on pulls. |
+| `REGISTRY_ANONYMOUS_PULL` | `true` | Allow reads (GET/HEAD of the catalog, tag lists, manifests and blobs under `/v2/`) without a token. Defaults to `true` for internal/trusted-network use; set `false` to require a token on pulls. The `GET /v2/` ping always asks for credentials, so Docker with the legacy image store needs `docker login` even to pull ([ADR-0004](docs/decisions/ADR-0004-challenge-registry-ping-for-docker-login.md)). |
 | `REGISTRY_ALLOWED_EMAIL_DOMAINS` | _(none)_ | Comma-separated email domains allowed to sign in via OAuth (e.g. `timberay.com,example.org`). Empty (default) allows any verified email; set it to restrict sign-up to your organization. |
 | `RAILS_ASSUME_SSL` | `false` | Trust `X-Forwarded-Proto` from a TLS-terminating proxy (Caddy/Nginx). Set `true` when behind one. |
 | `RAILS_FORCE_SSL` | `false` | Redirect HTTP→HTTPS, send HSTS, and mark cookies Secure. Set `true` behind a proxy (with `RAILS_ASSUME_SSL=true`). |
@@ -187,7 +187,7 @@ Lite Docker Registry has two authentication surfaces:
 
 ### Docker CLI (Personal Access Tokens)
 
-V2 write endpoints (`PUT` / `POST` / `DELETE` under `/v2/`) require HTTP Basic auth with a Personal Access Token. Pull endpoints (`GET` / `HEAD`) are anonymous when `REGISTRY_ANONYMOUS_PULL=true`; otherwise they also require a token.
+V2 write endpoints (`PUT` / `POST` / `DELETE` under `/v2/`) require HTTP Basic auth with a Personal Access Token. Pull endpoints (`GET` / `HEAD` of the catalog, tag lists, manifests and blobs) are anonymous when `REGISTRY_ANONYMOUS_PULL=true`; otherwise they also require a token. A request that sends an `Authorization` header is always verified, so an invalid or revoked token gets `401` even on an anonymous endpoint. The version ping `GET /v2/` always answers `401` to a request without credentials; Docker with the legacy (overlay2) image store pings it first, so that client must `docker login` even to pull ([ADR-0004](docs/decisions/ADR-0004-challenge-registry-ping-for-docker-login.md)).
 
 **Issue a token:**
 
@@ -203,7 +203,7 @@ docker login <registry-host> -u <your-email> -p oprk_...
 docker push <registry-host>/myimage:v1
 ```
 
-The challenge is Docker V2 Basic scheme: the server emits `WWW-Authenticate: Basic realm="Registry"` on an unauthenticated write, and `docker login` sends `Authorization: Basic base64(email:oprk_...)` on the retry.
+The challenge is Docker V2 Basic scheme: the server emits `WWW-Authenticate: Basic realm="Registry"` on an unauthenticated `GET /v2/` ping or write, and `docker login` sends `Authorization: Basic base64(email:oprk_...)` on the retry.
 
 **Revoke a token:** on `/settings/tokens`, click **Revoke** on the row. Subsequent requests with that token immediately return 401.
 
@@ -211,7 +211,7 @@ The challenge is Docker V2 Basic scheme: the server emits `WWW-Authenticate: Bas
 
 ### Rate Limiting
 
-`rack-attack` throttles write paths at **30 requests per minute per IP** on `/v2/*` `POST` / `PUT` / `PATCH` / `DELETE`. Pull paths (`GET` / `HEAD`) are not throttled. Exceeded requests return `429` with `Retry-After: 60` and a Docker-spec-compliant `TOO_MANY_REQUESTS` error body.
+`rack-attack` throttles write paths on `/v2/*` `POST` / `PUT` / `PATCH` / `DELETE` at **`REGISTRY_V2_WRITE_LIMIT` requests per minute (default `600`)**. The budget belongs to the Personal Access Token the request verifies, so pushers behind one shared address do not share it; requests with missing or invalid credentials share one budget per client address (keep the app behind the front proxy, see [docs/INSTALL.md](docs/INSTALL.md)). Pull paths (`GET` / `HEAD`) are not throttled. Exceeded requests return `429` with `Retry-After: 60` and a Docker-spec-compliant `TOO_MANY_REQUESTS` error body.
 
 ---
 
@@ -245,7 +245,7 @@ docker login localhost:3000 -u <your-email> -p oprk_...
 docker tag myimage:v1 localhost:3000/myimage:v1
 docker push localhost:3000/myimage:v1
 
-# Pull (anonymous when REGISTRY_ANONYMOUS_PULL=true, otherwise reuse the login)
+# Pull (reuses the login; Docker with the legacy image store needs it even when REGISTRY_ANONYMOUS_PULL=true)
 docker pull localhost:3000/myimage:v1
 ```
 
@@ -322,7 +322,7 @@ This registry accepts **single-platform V2 Schema 2** manifests in either Docker
 - Scoped to the signed-in user's primary identity — never lists tokens belonging to other users.
 - **Create form**: name (required, unique per identity), kind (`cli` / `ci`), expires-in-days (blank for never).
 - On successful create, the raw `oprk_...` token is shown exactly once via a one-shot flash banner. Only the SHA-256 digest is persisted.
-- **Existing tokens table** with columns Name / Kind / Prefix / Expires / Last used / Status. The Prefix column shows the first 12 characters of the raw token (e.g., `oprk_xY9aBz2`) so users can identify which token is on which machine without seeing the full secret. Status is `Active`, `Revoked` (red), or `Expired` (grey).
+- **Existing tokens table** with columns Name / Kind / Prefix / Expires / Last used / Status. The Prefix column shows the first 12 characters of the raw token (e.g., `oprk_xY9aBz2`) so users can identify which token is on which machine without seeing the full secret. Status is `Active`, `Revoked` (red), or `Expired` (grey). Last used is written at most every five minutes.
 - **Revoke** button (turbo-confirmed) on each active row — sets `revoked_at`, preserving the row for audit.
 - Visible via the **Tokens** link in the top nav when signed in; hidden when signed out.
 
@@ -360,6 +360,8 @@ Error mapping in `V2::BaseController#rescue_from`:
 | `Registry::DigestMismatch` | 400 | `DIGEST_INVALID` |
 | `Registry::Unsupported` | 415 | `UNSUPPORTED` |
 | `Registry::TagProtected` | 409 | `DENIED` |
+| `Registry::BlobInGracePeriod` | 409 | `DENIED` (blob used within the last hour) |
+| `Registry::ManifestTooLarge` | 413 | `MANIFEST_INVALID` (manifest body over 4 MiB) |
 | `Auth::Unauthenticated` / `Auth::PatInvalid` | 401 | `UNAUTHORIZED` + `WWW-Authenticate: Basic realm="Registry"`. The response body's `detail.help_url` points at `/help` for self-service token setup. |
 | `Rack::Attack::Throttled` | 429 | `TOO_MANY_REQUESTS` + `Retry-After: 60` |
 
@@ -367,14 +369,14 @@ Error mapping in `V2::BaseController#rescue_from`:
 
 | Method | Path | Controller | Purpose |
 |--------|------|-----------|---------|
-| `GET` | `/v2/` | `v2/base#index` | Version ping |
+| `GET` | `/v2/` | `v2/base#index` | Version ping; `401` + challenge without credentials |
 | `GET` | `/v2/_catalog` | `v2/catalog#index` | Repository list, paginated (`n`, `last`, `Link` header) |
 | `GET` | `/v2/:name/tags/list` | `v2/tags#index` | Tag list, paginated (supports `:ns/:name` namespaced repos) |
 | `GET`/`HEAD` | `/v2/:name/manifests/:reference` | `v2/manifests#show` | Fetch manifest by tag or digest |
 | `PUT` | `/v2/:name/manifests/:reference` | `v2/manifests#update` | Push manifest |
 | `DELETE` | `/v2/:name/manifests/:reference` | `v2/manifests#destroy` | Delete manifest |
 | `GET`/`HEAD` | `/v2/:name/blobs/:digest` | `v2/blobs#show` | Stream blob via `send_file` (supports `SENDFILE_HEADER`) |
-| `DELETE` | `/v2/:name/blobs/:digest` | `v2/blobs#destroy` | Delete blob |
+| `DELETE` | `/v2/:name/blobs/:digest` | `v2/blobs#destroy` | Delete an unreferenced blob unused for an hour (else `409 BLOB_REFERENCED` / `409 DENIED`) |
 | `POST` | `/v2/:name/blobs/uploads` | `v2/blob_uploads#create` | Start upload / monolithic / cross-repo mount |
 | `PATCH` | `/v2/:name/blobs/uploads/:uuid` | `v2/blob_uploads#update` | Append chunk (updates `Range` header) |
 | `PUT` | `/v2/:name/blobs/uploads/:uuid` | `v2/blob_uploads#complete` | Finalize with digest verification |
@@ -393,24 +395,24 @@ Pagination for catalog and tag listing: `?n=100&last=<cursor>`, clamped to 1–1
 Orchestrated by `ManifestProcessor#call(repo_name, reference, content_type, payload)`:
 
 1. Accept single-platform Docker (`application/vnd.docker.distribution.manifest.v2+json`) or OCI (`application/vnd.oci.image.manifest.v1+json`) image manifests; reject anything else (multi-arch manifest lists / image indexes → `415`).
-2. Validate JSON and `schemaVersion == 2`.
-3. Verify the config blob and every layer blob exist in the blob store.
-4. Compute the manifest digest (SHA-256 of the payload).
+2. Read at most 4 MiB of the body (a larger manifest → `413 MANIFEST_INVALID` before anything is stored); validate JSON and `schemaVersion == 2`.
+3. Verify the config blob and every layer blob exist in the blob store; a config blob over 4 MiB → `400 MANIFEST_INVALID`.
+4. Compute the manifest digest (SHA-256 of the payload). A digest reference must be `sha256:` and match it (`400 DIGEST_INVALID`).
 5. **Row-lock** on the `Repository` (`repository.with_lock`) and call `repository.enforce_tag_protection!(tag_name, new_digest:)`:
+   - Protected tag name, no such tag yet → allowed (first creation).
    - Protected tag + different digest → `Registry::TagProtected` (409).
    - Protected tag + **same** digest → allowed (idempotent, CI-retry-safe).
 6. Upsert the `Manifest` keyed on unique `digest`, parse config JSON to extract `architecture`, `os`, and the nested `config` object (stored in `docker_config`).
-7. Replace `Layer` rows (one per blob in order); increment `blob.references_count` for each.
+7. Replace `Layer` rows (one per layer entry in order; the same blob may appear twice); increment `blob.references_count` for each.
 8. Attach the tag, emitting a `TagEvent` (`action: "create"` or `"update"`, with previous/new digests).
 9. Recompute `repository.total_size` as the sum of all layer blob sizes.
 
 ### Pull Side Effects (`GET /v2/:name/manifests/:ref`)
 
-On every pull (HEAD does **not** count):
+On every successful pull (HEAD does **not** count):
 
-- Increment `manifest.pull_count`.
-- Update `manifest.last_pulled_at`.
-- Insert a `PullEvent` with `tag_name` (nil if pulled by digest), `user_agent`, `remote_ip`, and `occurred_at`.
+- Increment `manifest.pull_count` and update `manifest.last_pulled_at` in one statement.
+- For an authenticated pull only, insert a `PullEvent` with `tag_name` (nil if pulled by digest), `user_agent`, `remote_ip`, and `occurred_at`. Anonymous pulls record no `PullEvent`.
 
 ---
 
@@ -435,10 +437,10 @@ All models live in `app/models/`.
 | `Repository` | `name` (unique, may contain `/`), `description`, `maintainer`, `tag_protection_policy`, `tag_protection_pattern`, `tags_count` (counter cache), `total_size`. Exposes `tag_protected?(name)` and `enforce_tag_protection!(name, new_digest:, existing_tag:)`. |
 | `Manifest` | `digest` (unique), `media_type`, `payload`, `size`, `config_digest`, `architecture`, `os`, `docker_config`, `pull_count`, `last_pulled_at`. |
 | `Tag` | `(repository_id, name)` unique. `belongs_to :repository, counter_cache: true` and `belongs_to :manifest`. `to_param` returns `name` for URL routing. |
-| `Blob` | `digest` (unique), `size`, `content_type`, `references_count`. When `references_count` reaches 0, the blob is GC-eligible. |
-| `Layer` | Join table between `Manifest` and `Blob` with `position` (0-based). Unique on `(manifest_id, position)` and `(manifest_id, blob_id)`. |
+| `Blob` | `digest` (unique), `size`, `content_type`, `references_count`. When `references_count` reaches 0, the blob is GC-eligible once unused for an hour (`Blob::GRACE_PERIOD`). |
+| `Layer` | Join table between `Manifest` and `Blob` with `position` (0-based). Unique on `(manifest_id, position)`; the same blob may appear at two positions. |
 | `BlobUpload` | Tracks chunked upload sessions: `uuid`, `byte_offset`, `repository_id`. |
-| `PullEvent` | Immutable pull audit row: `manifest_id`, `tag_name` (nil for digest pulls), `user_agent`, `remote_ip`, `occurred_at`. Pruned after 90 days. |
+| `PullEvent` | Immutable pull audit row, written for authenticated pulls only: `manifest_id`, `tag_name` (nil for digest pulls), `user_agent`, `remote_ip`, `occurred_at`. Pruned after 90 days. |
 | `TagEvent` | Immutable tag audit row: `action` (`create` / `update` / `delete`), `previous_digest`, `new_digest`, `actor`, `occurred_at`. `actor` holds the signed-in user's email for V2 API and Web UI changes, `"retention-policy"` for automatic expirations, and `"anonymous"` for legacy rows predating PAT auth. Retained indefinitely. |
 
 ---
@@ -449,8 +451,8 @@ Managed by Solid Queue. Recurring schedules live in `config/recurring.yml`.
 
 | Job | Schedule | Purpose |
 |-----|----------|---------|
-| `CleanupOrphanedBlobsJob` | Every 30 min | (1) Delete `Blob` rows with `references_count == 0` after a reload re-check (race-safe); (2) destroy manifests with no attached tags, decrementing layer blob refs; (3) `blob_store.cleanup_stale_uploads(max_age: 1.hour)`. |
-| `EnforceRetentionPolicyJob` | Daily 3 AM | Runs only when `RETENTION_ENABLED=true`. Finds manifests where `last_pulled_at < now − RETENTION_DAYS_WITHOUT_PULL` (or NULL) **and** `pull_count < RETENTION_MIN_PULL_COUNT`. Skips `latest` if `RETENTION_PROTECT_LATEST=true`. Skips any tag where `repository.tag_protected?` is true. Deletes remaining tags and emits `TagEvent(action: "delete", actor: "retention-policy")`. |
+| `CleanupOrphanedBlobsJob` | Every 30 min | (1) Delete unreferenced `Blob` rows unused for an hour, re-checking references and the grace on the reloaded row; (2) destroy manifests with no attached tags, each in one transaction with its blob ref decrements and the repository size; (3) remove upload sessions idle for 24 hours (`BlobStore::UPLOAD_TTL`), directory and row. |
+| `EnforceRetentionPolicyJob` | Daily 3 AM | Runs only when `RETENTION_ENABLED=true`. Finds manifests where `last_pulled_at < now − RETENTION_DAYS_WITHOUT_PULL` (or NULL) **and** `pull_count < RETENTION_MIN_PULL_COUNT`. Skips `latest` if `RETENTION_PROTECT_LATEST=true`. Skips any tag where `repository.tag_protected?` is true. Deletes each remaining tag with its `TagEvent(action: "delete", actor: "retention-policy")` in one transaction under the repository lock, re-checking protection there. |
 | `PruneOldEventsJob` | Daily 4 AM | Batch-deletes `PullEvent` rows with `occurred_at < 90.days.ago`. |
 | `clear_solid_queue_finished_jobs` | Hourly at :12 | Clears finished Solid Queue jobs in batches. |
 
@@ -477,11 +479,12 @@ Blob storage uses reference counting:
 
 - `Blob.references_count` is incremented by `ManifestProcessor` when creating layers.
 - It is decremented by `RepositoriesController#destroy`, `V2::ManifestsController#destroy`, and `CleanupOrphanedBlobsJob#cleanup_orphaned_manifests` (which detects manifests that lost all tags).
-- When `references_count` reaches 0, the blob becomes eligible for deletion. `CleanupOrphanedBlobsJob` reloads the row before deleting, closing the race with concurrent pushes that might have mounted the blob.
+- When `references_count` reaches 0, the blob becomes eligible for deletion once it has been unused for an hour (`Blob::GRACE_PERIOD`; upload, mount, HEAD and GET refresh `updated_at`, at most every five minutes for ordinary access, so the grace left after an access can be 55 minutes). `CleanupOrphanedBlobsJob` reloads the row and re-checks references and the grace before deleting. This narrows, but does not close, the race with a concurrent push or mount: there is no lock, so a reference or mount that lands after the last check and before the file delete can still lose the blob.
+- A direct `DELETE /v2/:name/blobs/:digest` applies the same rules: `409 BLOB_REFERENCED` while a manifest references the blob, `409 DENIED` within the grace. The same unlocked race after its last check applies.
 
 Web UI tag deletion only destroys the `Tag` row — the corresponding `Manifest` is left for the orphan sweep on the next job run. This keeps delete operations fast and makes deletion undoable until GC catches up.
 
-Other sweeps handled by the same job: stale upload session directories (>1 hour old).
+Other sweeps handled by the same job: upload sessions with no new chunk for 24 hours (or none since the session started), directory and `BlobUpload` row together.
 
 ---
 
@@ -489,9 +492,9 @@ Other sweeps handled by the same job: stale upload session directories (>1 hour 
 
 Two independent event streams are recorded by the system:
 
-**`PullEvent` — per-pull observability.** Emitted on every `GET /v2/:name/manifests/:ref`. Captures `user_agent`, `remote_ip`, `tag_name` (nil if pulled by digest), `occurred_at`, plus the associated `manifest_id` and `repository_id`. Pruned after 90 days by `PruneOldEventsJob`.
+**`PullEvent` — per-pull observability.** Emitted on every authenticated `GET /v2/:name/manifests/:ref`; anonymous pulls only update `pull_count` and `last_pulled_at`. Captures `user_agent`, `remote_ip`, `tag_name` (nil if pulled by digest), `occurred_at`, plus the associated `manifest_id` and `repository_id`. Pruned after 90 days by `PruneOldEventsJob`.
 
-**`TagEvent` — immutable change log.** Emitted by `ManifestProcessor` (create/update), `V2::ManifestsController#destroy` (delete, one per attached tag), `TagsController#destroy` (Web UI delete), and `EnforceRetentionPolicyJob` (delete, actor `"retention-policy"`). The `actor` column records the signed-in user's email for authenticated V2 / Web UI changes, `"retention-policy"` for auto-expirations, and `"anonymous"` for legacy rows. Surfaced in the Web UI on the tag history page via the `TagEvent#display_actor` helper (which wraps system actors in angle brackets, e.g. `<system: retention-policy>`). Not auto-pruned.
+**`TagEvent` — immutable change log.** Emitted by `ManifestProcessor` (create/update), `V2::ManifestsController#destroy` (delete, one per attached tag), `TagsController#destroy` (Web UI delete), and `EnforceRetentionPolicyJob` (delete, actor `"retention-policy"`); each delete writes its row in the same transaction as the delete. The `actor` column records the signed-in user's email for authenticated V2 / Web UI changes, `"retention-policy"` for auto-expirations, and `"anonymous"` for legacy rows. Surfaced in the Web UI on the tag history page via the `TagEvent#display_actor` helper (which wraps system actors in angle brackets, e.g. `<system: retention-policy>`). Not auto-pruned.
 
 ---
 

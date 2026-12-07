@@ -645,3 +645,44 @@ ADR-0003은 Launch 단계에서 호환성이 깨지는 변경마다 마이그레
 - **1묶음(즉시, 남은 것)**: OPS-01(Thruster `HTTP_READ_TIMEOUT`·`HTTP_WRITE_TIMEOUT`)과 OPS-04(Compose의 `RAILS_MAX_THREADS`·로그 회전)의 값 결정(D5)과 반영·실측 · 운영 데이터 조사(SEC-01 권장 방안 4·5번, INT-09 권장 방안 3번. 조사는 읽기만 하므로 바로 하고 정리는 백업 뒤) · VAL-03 상한 값 결정 뒤 반영.
 - **2묶음(버그 수정)**: INT-02, INT-03 + INT-08, INT-04(`mtime` + 넉넉한 TTL), INT-11 + INT-10 + INT-07 재확인 가드, SEC-02, SEC-04, TAG-01, SEC-05·PERF-01(+ PERF-02의 `dependent: :delete_all`), VAL-01의 나머지.
 - **3묶음(결정·문서)**: INT-01, INT-05 + INT-06, AUTH-03, AUTH-01·AUTH-02 최소안, OPS-05, SEC-03, OPS-02·OPS-03 실측, 그리고 DOC-01–04를 결정이 끝난 뒤 한 번에 현행화.
+
+### 7.4 2묶음과 결정 항목 반영 (2026-12-08)
+
+7.3절의 2묶음 전부와, 1묶음 가운데 값이 정해진 OPS-01·OPS-04·VAL-03을 반영했다.  
+소유자 결정 값은 Thruster 읽기·쓰기 시간 제한 각 900초, `RAILS_MAX_THREADS=16`과 서비스별 로그 `100m`×5, 매니페스트 본문·설정 블롭 각 4MiB다.  
+작업공간 두 개(`write-path`, `delete-auth`)에서 시험을 먼저 쓰고 구현했으며, 단위마다 독립 리뷰와 검증을 거쳐 `main`에 반영했다.  
+바뀐 동작은 `CHANGELOG.md`의 `Unreleased` 절에 모았고, `GET /v2/`의 Basic 인증 요구는 ADR-0004에 기록했다.
+
+| 단위 | 리뷰 항목 | 반영 | 커밋 |
+|---|---|---|---|
+| delete-auth.OP1 | OPS-01 | `main` 직접 반영 | `0f58936` |
+| write-path.R2a | INT-03 | PR #70 | `407860e` `59fefec` |
+| delete-auth.OP2 | OPS-04 | PR #71 | `7f72b31` |
+| write-path.R2b | INT-08 | PR #72 | `a7fdecb` `87e24ae` `793e77a` `3719904` `3fb0735` |
+| write-path.R3 | INT-04 | PR #73 | `2276e82` `b630b71` `c6e7b14` `6210fa8` `50b6e4a` `a00f346` `6f492ec` `41847a9` |
+| write-path.R7 | VAL-01 나머지 | PR #74 | `531d9e8` |
+| delete-auth.DA1 | SEC-02, INT-07(GC 재확인) | PR #75 | `8e45120` `3fb8b6a` `9e56cf1` `acd8f8d` |
+| write-path.R1 | INT-02 | PR #76 | `e7fb757` |
+| delete-auth.DA4 | SEC-04 | PR #77 | `951689c` `1205b61` |
+| delete-auth.DA2 | INT-11(매니페스트 삭제·고아 정리), INT-10 | PR #78 | `8637d14` `292c7eb` `922b57a` `b6586bf` |
+| delete-auth.DA3 | TAG-01, INT-11(웹·보존 태그 삭제) | PR #79 | `0be6428` `66a1acc` `4cb2030` `d22a45b` `33e3439` `d63b215` |
+| delete-auth.DA6 | SEC-05, PERF-01(토큰), PERF-02(`delete_all`), 기본 설정의 `docker login` 뒤 push 실패 | PR #80 | `127e2db` `72eeba1` `38e7882` `379f74f` `76ebdbe` |
+| delete-auth.DA5 | PERF-01(블롭 접근 시각) | PR #81 | `eccd632` |
+| write-path.D3 | VAL-03 | PR #82 | `2768231` `47abfc0` |
+| delete-auth.DOC | 문서 현행화 | 이 절과 함께 | `c7b6694`(ADR-0004) `4dcb03d`(CHANGELOG) `368e081`(README) `7e6253e`(INSTALL) `aa12f8b`(점검표), 그리고 이 절을 더한 커밋 |
+
+문서 반영: README·`docs/INSTALL.md`·`docs/PRE_SERVER_REGISTRATION_TODO.md`에서 바뀐 동작과 어긋난 문장만 고쳤다.  
+점검표는 시험만으로 완료 기준이 증명되는 H6·H14만 닫고, H5·H7·H11·H12에는 진행 기록만 붙였다(Kamal·운영 확인은 열어 둠).
+
+검증: 통합 트리(`main` `2cdc28e` 위 문서 커밋 `aa12f8b`)에서 `bin/ci` → 종료 코드 0. Setup·rubocop(`182 files inspected, no offenses detected`)·bundler-audit·importmap audit·brakeman(`No warnings found`) 통과, `bin/rails test` → `882 runs, 2817 assertions, 0 failures, 0 errors, 3 skips`, seeds 통과. 이 절을 더한 커밋은 문서만 바꿨다.
+
+남은 것
+
+1. **Kamal 경로 시간 제한**: kamal-proxy의 `response_timeout` 기본값은 30초이고 `config/deploy.yml`에는 `proxy:` 설정이 없다. 그래서 Kamal 경로에서는 Thruster의 900초에 이르기 전에 30초에서 끊길 수 있다(OPS-01 검증 보고). 운영자 안내는 `docs/INSTALL.md` Transfer timeouts에 있다. 두 배포 경로의 900초 전송 실측도 남았다.
+2. **주소 단위 쓰기 제한의 우회**: Thruster를 앞단 프록시 없이 직접 노출하면 클라이언트가 보낸 `X-Forwarded-For`가 접속 주소가 된다. 요청마다 이 헤더를 바꾸면 자격 증명이 없거나 틀린 요청의 주소 예산을 피할 수 있다(SEC-04 검증 보고). 운영자 안내는 `docs/INSTALL.md` Write rate limit에 있다. Compose의 Caddy가 이 헤더를 다시 쓰는지는 실측하지 않았다.
+3. **저장소 삭제와 블롭 참조 수**: 웹 UI의 저장소 삭제(`RepositoriesController#destroy`)는 같은 트랜잭션에서 참조 수를 줄인다. 모델 메서드 `Repository#destroy!`만 단독으로 부르면(콘솔 등) 줄이지 않는다. 이번 변경 전부터 있던 동작이고 코드 결함은 아니다(INT-11 단위 결과의 문장을 검증 보고가 이렇게 정정).
+4. **INT-04 수용 위험**: 업로드 세션 정리가 세션 폴더를 옮긴 뒤 최근 활동을 보고 되돌리려다 그 이름 바꾸기가 실패하면, 다음 정리가 그 세션을 지운다. 그 세션의 다음 요청은 404로 끝나고 클라이언트가 업로드를 다시 시작한다. 소유자가 2026-12-07에 잔여 위험으로 수용했다.
+5. **`GET /v2/` Basic 인증 요구(ADR-0004)**: ADR, `CHANGELOG.md` 항목, `docs/INSTALL.md` 업그레이드 안내를 반영했다. 레거시 이미지 저장소(overlay2)를 쓰는 Docker의 익명 `docker pull`은 이제 `docker login`이 필요하다. containerd 저장소 Docker·crane·podman의 익명 pull은 측정하지 않았다. 모든 클라이언트의 익명 pull이 필요해지면 Bearer 토큰 방식(ADR-0004 선택지 2)을 검토한다.
+6. **잠금 없는 경합**: 삭제·정리 경로는 트랜잭션과 재확인으로 막았지만, 마지막 확인과 파일 삭제 사이의 경합은 기획대로 남는다. 블롭 접근 시각을 5분 간격으로 쓰므로 접근 직후 남은 유예가 55분까지 짧아질 수 있다.
+7. **그대로 남은 묶음**: 1묶음의 운영 데이터 조사(SEC-01 권장 방안 4·5번, INT-09 권장 방안 3번)와 3묶음 전부(INT-01, INT-05 + INT-06, AUTH-03, AUTH-01·AUTH-02, OPS-05, SEC-03, OPS-02·OPS-03 실측, DOC-01–04).
+8. **배포 준비**: 다음 배포판은 호환성이 깨지는 변경(`GET /v2/` 401, `PUMA_THREADS` 무시, 4MiB 상한)을 담으므로 유의적 버전 기준으로 MAJOR 대상이다. 버전 이름과 `PROJECT_STATE.md` 갱신은 소유자가 정한다. 레이어 색인 마이그레이션은 기동할 때 `db:prepare`로 적용된다.
