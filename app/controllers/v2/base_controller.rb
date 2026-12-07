@@ -34,8 +34,12 @@ class V2::BaseController < ActionController::API
 
   private
 
+  # GET /v2/ (base#index) is deliberately absent: Docker's legacy client
+  # attaches stored credentials only when this ping answers 401 with a
+  # challenge, so an anonymous 200 made `docker push` fail after `docker
+  # login` and let login accept any password. The cost is that an anonymous
+  # (not logged-in) pull from that client stops at "no basic auth credentials".
   ANONYMOUS_PULL_ENDPOINTS = [
-    %w[base index],
     %w[catalog index],
     %w[tags index],
     %w[manifests show],

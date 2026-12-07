@@ -129,10 +129,11 @@ compose exec -T app curl -fsS http://localhost:80/up >/dev/null \
   && ok "GET /up -> 200 (Rails health check)." \
   || die "GET /up failed inside the container."
 v2_code="$(compose exec -T app sh -c 'curl -s -o /dev/null -w "%{http_code}" http://localhost:80/v2/' || true)"
+# The registry ping always challenges an unauthenticated client, whatever
+# REGISTRY_ANONYMOUS_PULL says, so docker sends its stored credentials.
 case "$v2_code" in
-  200) ok "GET /v2/ -> 200 (anonymous pull enabled)." ;;
-  401) ok "GET /v2/ -> 401 with auth challenge (anonymous pull disabled)." ;;
-  *)   warn "GET /v2/ returned HTTP $v2_code (expected 200 or 401). Check: docker compose logs app" ;;
+  401) ok "GET /v2/ -> 401 with auth challenge (registry API is up)." ;;
+  *)   warn "GET /v2/ returned HTTP $v2_code (expected 401). Check: docker compose logs app" ;;
 esac
 
 # ── 8. next steps ────────────────────────────────────────────────────────────

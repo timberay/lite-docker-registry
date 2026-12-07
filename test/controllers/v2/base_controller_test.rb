@@ -6,7 +6,7 @@ class V2::BaseControllerTest < ActionDispatch::IntegrationTest
 
   test "GET /v2/ returns 200 with empty JSON body" do
     Rails.configuration.x.registry.anonymous_pull_enabled = true
-    get "/v2/"
+    get "/v2/", headers: basic_auth_for
     assert_response 200
     assert_equal({}, JSON.parse(response.body))
   end
@@ -139,10 +139,13 @@ class V2::BaseControllerTest < ActionDispatch::IntegrationTest
 
   # --- Anonymous pull gate (D5 / tech design §7.3) ---
 
-  test "GET /v2/ without Authorization → 200 (anonymous discovery)" do
+  # The ping challenges even with anonymous pull enabled so Docker attaches
+  # its stored credentials (delete-auth.DA6).
+  test "GET /v2/ without Authorization → 401 + Basic challenge even with anonymous pull enabled" do
     Rails.configuration.x.registry.anonymous_pull_enabled = true
     get "/v2/"
-    assert_response :ok
+    assert_response :unauthorized
+    assert_equal %(Basic realm="Registry"), response.headers["WWW-Authenticate"]
   end
 
   test "GET /v2/ with anonymous_pull_enabled=false → 401" do

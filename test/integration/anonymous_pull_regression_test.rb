@@ -5,7 +5,7 @@ require "test_helper"
 # changes cannot silently re-open write paths or break anonymous pull.
 #
 # Scenario coverage vs. tech design §7.3:
-#   1. GET /v2/ discovery                          — covered
+#   1. GET /v2/ discovery                          — covered (challenges, DA6)
 #   2. GET /v2/_catalog                            — covered
 #   3. GET /v2/:name/tags/list                     — covered
 #   4. GET /v2/:name/manifests/:ref (tag)          — covered
@@ -37,9 +37,12 @@ class AnonymousPullRegressionTest < ActionDispatch::IntegrationTest
 
   # --- Anonymous pull: whitelisted GET/HEAD → 200 ---
 
-  test "GET /v2/ (discovery) 200 without token" do
+  # The ping is not an anonymous read: Docker attaches stored credentials
+  # only after it answers 401 with a challenge (delete-auth.DA6).
+  test "GET /v2/ (discovery) 401 + Basic challenge without token" do
     get "/v2/"
-    assert_response :ok
+    assert_response :unauthorized
+    assert_match %r{\ABasic realm="[^"]+"}, response.headers["WWW-Authenticate"]
   end
 
   test "GET /v2/_catalog 200 without token" do
