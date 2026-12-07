@@ -119,7 +119,7 @@ class V2::BlobUploadEdgesTest < ActionDispatch::IntegrationTest
   test "DELETE blob when file is already missing destroys DB row without raising" do
     content = "ghost blob"
     digest = DigestCalculator.compute(content)
-    Blob.create!(digest: digest, size: content.bytesize, references_count: 0)
+    Blob.create!(digest: digest, size: content.bytesize, references_count: 0, updated_at: 2.hours.ago)
     # Note: no @blob_store.put — file is missing from the start.
 
     delete "/v2/#{@repo_name}/blobs/#{digest}", headers: basic_auth_for
