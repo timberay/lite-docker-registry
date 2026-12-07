@@ -409,4 +409,19 @@ class BlobStoreTest < ActiveSupport::TestCase
       assert_empty Dir.children(File.join(storage_dir, "uploads")) - [ uuid ]
     end
   end
+
+  test "cleanup_stale_uploads keeps an unreadable session and still removes the expired ones" do
+    skip "root ignores file permissions" if Process.uid.zero?
+
+    travel_to Time.utc(2026, 12, 7, 12) do
+      unreadable = make_session(started: 25.hours.ago)
+      File.chmod(0o000, upload_path(unreadable, "startedat"))
+      stale = make_session(started: 25.hours.ago)
+
+      assert_equal [ stale ], store.cleanup_stale_uploads
+      assert Dir.exist?(upload_path(unreadable))
+    ensure
+      File.chmod(0o644, upload_path(unreadable, "startedat")) if unreadable && File.exist?(upload_path(unreadable, "startedat"))
+    end
+  end
 end

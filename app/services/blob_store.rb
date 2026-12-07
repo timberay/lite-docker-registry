@@ -183,9 +183,10 @@ class BlobStore
     return unless File.exist?(startedat_path)
 
     Time.iso8601(File.read(startedat_path).strip)
-  rescue ArgumentError, Errno::ENOENT
-    # Corrupt startedat, or the session vanished mid-check (finished upload or
-    # another cleanup run): nothing to judge, so skip it.
+  rescue ArgumentError, SystemCallError
+    # Corrupt or unreadable startedat, or the session vanished mid-check
+    # (finished upload or another cleanup run): nothing to judge, so keep this
+    # one and let the cleanup carry on with the others.
     nil
   end
 end
