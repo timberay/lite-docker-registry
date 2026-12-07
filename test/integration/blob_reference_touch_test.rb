@@ -1,7 +1,8 @@
 require "test_helper"
 
-# G5 — every blob access (HEAD/GET, cross-repo mount, monolithic upload, chunked
-# finalize) must bump the blob's updated_at. The orphaned-blob GC keys its grace
+# G5 — blob access (HEAD/GET, cross-repo mount, monolithic upload, chunked
+# finalize) must bump the blob's updated_at; HEAD/GET and mount do so at most once
+# per Blob::ACCESS_REFRESH_INTERVAL. The orphaned-blob GC keys its grace
 # window on updated_at, so touching a blob on access keeps a long-lived but
 # briefly-unreferenced blob alive long enough for the in-flight push that is
 # about to reference it (closes the upload-vs-GC race).
@@ -67,6 +68,90 @@ class BlobReferenceTouchTest < ActionDispatch::IntegrationTest
 
     assert_operator blob.reload.updated_at, :>, 1.minute.ago,
                     "honored mount must touch updated_at (GC re-reference grace)"
+  end
+
+  # Ordinary access (GET, HEAD, honored mount) writes updated_at at most once
+  # per Blob::ACCESS_REFRESH_INTERVAL; exactly the interval old is due.
+  NOW = Time.utc(2026, 12, 8, 12, 0, 0)
+
+  def access_blob(kind, repo, source)
+    case kind
+    when :get then get "/v2/#{repo.name}/blobs/#{@digest}", headers: @auth
+    when :head then head "/v2/#{repo.name}/blobs/#{@digest}", headers: @auth
+    when :mount
+      post "/v2/#{repo.name}-dst/blobs/uploads?mount=#{@digest}&from=#{source.name}", headers: @auth
+      assert_response 201
+      return
+    end
+    assert_response :ok
+  end
+
+  def gated_blob(age)
+    repo = Repository.create!(name: "touch-gate-#{SecureRandom.hex(4)}", owner_identity: identities(:tonny_google))
+    blob = Blob.create!(digest: @digest, size: @content.bytesize, references_count: 1, updated_at: NOW - age)
+    manifest = repo.manifests.create!(
+      digest: "sha256:touch-gate-#{SecureRandom.hex(8)}",
+      media_type: "application/vnd.docker.distribution.manifest.v2+json",
+      payload: "{}", size: 2
+    )
+    Layer.create!(manifest: manifest, blob: blob, position: 0)
+    [ repo, blob ]
+  end
+
+  # UPDATE statements that write the blobs table during the block.
+  def blob_writes
+    count = 0
+    subscriber = ActiveSupport::Notifications.subscribe("sql.active_record") do |*, payload|
+      count += 1 if payload[:sql].start_with?("UPDATE") && payload[:sql].include?('"blobs"')
+    end
+    yield
+    count
+  ensure
+    ActiveSupport::Notifications.unsubscribe(subscriber)
+  end
+
+  %i[get head mount].each do |kind|
+    test "#{kind} on a blob accessed within five minutes does not write updated_at" do
+      travel_to NOW do
+        repo, blob = gated_blob(4.minutes)
+
+        assert_equal 0, blob_writes { access_blob(kind, repo, repo) }
+        assert_equal NOW - 4.minutes, blob.reload.updated_at
+      end
+    end
+
+    test "#{kind} on a blob last written exactly five minutes ago writes updated_at once" do
+      travel_to NOW do
+        repo, blob = gated_blob(5.minutes)
+
+        assert_equal 1, blob_writes { access_blob(kind, repo, repo) }
+        assert_equal NOW, blob.reload.updated_at
+      end
+    end
+
+    test "repeated #{kind} within one interval writes updated_at once" do
+      travel_to NOW do
+        repo, blob = gated_blob(2.hours)
+
+        writes = blob_writes { 3.times { access_blob(kind, repo, repo) } }
+
+        assert_equal 1, writes
+        assert_equal NOW, blob.reload.updated_at
+      end
+    end
+  end
+
+  test "re-finalization inside the access interval still refreshes updated_at" do
+    travel_to NOW do
+      repo, blob = gated_blob(1.minute)
+      access_blob(:get, repo, repo)
+      assert_equal NOW - 1.minute, blob.reload.updated_at
+
+      monolithic_upload(new_repo_name, @content)
+
+      assert_response 201
+      assert_equal NOW, blob.reload.updated_at
+    end
   end
 
   # Re-confirming a blob that already exists (a client re-pushing, or losing
