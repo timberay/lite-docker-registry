@@ -1,6 +1,8 @@
 require "test_helper"
 
 class CleanupOrphanedBlobsJobTest < ActiveJob::TestCase
+  include UploadCleanupHelpers
+
   def setup
     @store_dir = Dir.mktmpdir
     @original_storage_path = Rails.configuration.storage_path
@@ -433,18 +435,15 @@ class CleanupOrphanedBlobsJobTest < ActiveJob::TestCase
     assert_not BlobUpload.exists?(upload.id)
   end
 
-  test "perform keeps the row of a stale session whose directory could not be deleted" do
-    skip "root ignores directory permissions" if Process.uid.zero?
-
+  # A partly deleted session is never put back, so its row goes too: a later
+  # PATCH/PUT then gets BLOB_UPLOAD_UNKNOWN instead of refilling a fresh data file.
+  test "perform removes the row of a session it could only partly delete" do
     upload = upload_repo.blob_uploads.create!(uuid: SecureRandom.uuid, created_at: 25.hours.ago)
     write_session(upload.uuid, started: 25.hours.ago)
-    File.chmod(0o555, session_dir(upload.uuid)) # its files cannot be unlinked
 
-    CleanupOrphanedBlobsJob.perform_now
+    fail_partial_session_delete { CleanupOrphanedBlobsJob.perform_now }
 
-    assert Dir.exist?(session_dir(upload.uuid)), "the session keeps its path"
-    assert BlobUpload.exists?(upload.id), "the row stays until the directory is really gone"
-  ensure
-    File.chmod(0o755, session_dir(upload.uuid)) if upload && Dir.exist?(session_dir(upload.uuid))
+    assert_not Dir.exist?(session_dir(upload.uuid))
+    assert_not BlobUpload.exists?(upload.id)
   end
 end

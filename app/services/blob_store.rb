@@ -5,6 +5,9 @@ class BlobStore
   # 1-hour grace for published blobs (CleanupOrphanedBlobsJob::RECENT_GRACE).
   UPLOAD_TTL = 24.hours
 
+  # Prefix of a session directory the cleanup has moved out of its live path.
+  DISCARDED_UPLOAD_PREFIX = ".deleting-"
+
   # `<algorithm>:<hex>` with the algorithm-specific hex length. Digests become
   # filesystem paths, so anything else (e.g. `sha256:../../x`) is refused.
   DIGEST_FORMAT = /\A(?:sha256:\h{64}|sha512:\h{128})\z/
@@ -120,12 +123,17 @@ class BlobStore
   # (last chunk) or, before any chunk, the time recorded in startedat. A
   # directory whose activity cannot be determined is left for the operator.
   # Each candidate is re-checked right before deletion so a chunk that lands
-  # during the scan keeps the session alive.
+  # during the scan keeps the session alive. Residue of an earlier failed
+  # delete is unreachable, so it is removed again without an activity check
+  # and never reported.
   def cleanup_stale_uploads(max_age: UPLOAD_TTL)
     uploads_root = File.join(@root_path, "uploads")
     return [] unless Dir.exist?(uploads_root)
 
-    candidates = Dir.children(uploads_root).select { |uuid| stale_dir?(upload_dir(uuid), max_age) }
+    residue, uuids = Dir.children(uploads_root).partition { |name| name.start_with?(DISCARDED_UPLOAD_PREFIX) }
+    residue.each { |name| remove_discarded(File.join(uploads_root, name)) }
+
+    candidates = uuids.select { |uuid| stale_dir?(upload_dir(uuid), max_age) }
     candidates.select do |uuid|
       stale_dir?(upload_dir(uuid), max_age) && discard_upload_dir(uuid, max_age)
     end
@@ -141,25 +149,27 @@ class BlobStore
   # concurrent PATCH/PUT sees the whole session vanish (ENOENT) instead of a
   # half-deleted directory it could refill. A chunk or finalize that reached
   # the session before the move refreshed its activity, so the moved copy is
-  # checked again and put back if it is no longer stale. A failed delete also
-  # puts back what is left, keeping the session's path and row for the next
-  # run. Returns whether the session is gone.
+  # checked again and, still untouched, put back if it is no longer stale.
+  # Once deletion has started the session is never put back: a failed delete
+  # leaves its residue out of reach for a later run. Returns whether the
+  # session is gone from its live path.
   def discard_upload_dir(uuid, max_age)
-    doomed = File.join(@root_path, "uploads", ".deleting-#{uuid}-#{SecureRandom.hex(4)}")
+    doomed = File.join(@root_path, "uploads", "#{DISCARDED_UPLOAD_PREFIX}#{uuid}-#{SecureRandom.hex(4)}")
     begin
       File.rename(upload_dir(uuid), doomed)
     rescue SystemCallError
       return false
     end
+    return restore_upload_dir(doomed, uuid) unless stale_dir?(doomed, max_age)
 
-    begin
-      return restore_upload_dir(doomed, uuid) unless stale_dir?(doomed, max_age)
+    remove_discarded(doomed)
+    true
+  end
 
-      FileUtils.rm_r(doomed)
-      true
-    rescue SystemCallError
-      restore_upload_dir(doomed, uuid)
-    end
+  def remove_discarded(path)
+    FileUtils.rm_r(path)
+  rescue SystemCallError => e
+    Rails.logger.warn("BlobStore: could not remove discarded upload #{path}, a later cleanup retries: #{e.message}")
   end
 
   def restore_upload_dir(doomed, uuid)

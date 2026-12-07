@@ -2,6 +2,7 @@ require "test_helper"
 
 class V2::BlobUploadsControllerTest < ActionDispatch::IntegrationTest
   include RepositoryRaceHelpers
+  include UploadCleanupHelpers
 
   setup do
     @storage_dir = Dir.mktmpdir
@@ -576,5 +577,20 @@ class V2::BlobUploadsControllerTest < ActionDispatch::IntegrationTest
     assert_equal 10, BlobUpload.find_by!(uuid: uuid).byte_offset
   ensure
     File.define_singleton_method(:rename, original_rename) if original_rename
+  end
+
+  test "PATCH and PUT on a session the cleanup could only partly delete return 404 without a fresh data file" do
+    uuid = start_aged_upload_with("hello")
+    url = "/v2/#{@repo_name}/blobs/uploads/#{uuid}"
+
+    fail_partial_session_delete { CleanupOrphanedBlobsJob.perform_now }
+
+    patch url, params: "world", headers: { "CONTENT_TYPE" => "application/octet-stream" }.merge(basic_auth_for)
+    assert_blob_upload_unknown
+
+    put "#{url}?digest=#{DigestCalculator.compute("world")}", headers: basic_auth_for
+    assert_blob_upload_unknown
+
+    assert_not Dir.exist?(session_dir(uuid)), "no request recreated the live session"
   end
 end

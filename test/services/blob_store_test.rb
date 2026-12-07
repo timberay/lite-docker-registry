@@ -1,6 +1,8 @@
 require "test_helper"
 
 class BlobStoreTest < ActiveSupport::TestCase
+  include UploadCleanupHelpers
+
   def storage_dir
     @storage_dir ||= Dir.mktmpdir
   end
@@ -375,18 +377,21 @@ class BlobStoreTest < ActiveSupport::TestCase
     end
   end
 
-  test "cleanup_stale_uploads restores a session it could not fully delete" do
-    skip "root ignores directory permissions" if Process.uid.zero?
-
+  test "cleanup_stale_uploads never puts a partly deleted session back and retries its residue" do
     travel_to Time.utc(2026, 12, 7, 12) do
       uuid = make_session(started: 25.hours.ago, data: 25.hours.ago)
-      File.chmod(0o555, upload_path(uuid)) # its files cannot be unlinked
+      uploads_root = File.join(storage_dir, "uploads")
 
-      assert_equal [], store.cleanup_stale_uploads
-      assert File.exist?(upload_path(uuid, "data")), "the session keeps its path and data"
-      assert_empty Dir.children(File.join(storage_dir, "uploads")) - [ uuid ]
-    ensure
-      File.chmod(0o755, upload_path(uuid)) if uuid && Dir.exist?(upload_path(uuid))
+      removed = fail_partial_session_delete { store.cleanup_stale_uploads }
+
+      assert_equal [ uuid ], removed, "the session is gone from its live path"
+      assert_not Dir.exist?(upload_path(uuid))
+      residue = Dir.children(uploads_root)
+      assert_equal 1, residue.size
+      assert residue.first.start_with?(".deleting-#{uuid}-"), "the residue stays out of reach"
+
+      assert_equal [], store.cleanup_stale_uploads, "residue is never reported as a session"
+      assert_empty Dir.children(uploads_root), "a later run removes the residue"
     end
   end
 
