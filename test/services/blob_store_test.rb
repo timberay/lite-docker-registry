@@ -333,4 +333,45 @@ class BlobStoreTest < ActiveSupport::TestCase
     store.create_upload(uuid)
     assert store.upload_exists?(uuid)
   end
+
+  # Replaces File.<name> for the duration of the block; File's own singleton
+  # methods must be put back, not removed.
+  def override_file_method(name, replacement)
+    original = File.method(name)
+    File.define_singleton_method(name) { |*args, **kwargs| replacement.call(original, *args, **kwargs) }
+    yield
+  ensure
+    File.define_singleton_method(name, original)
+  end
+
+  test "cleanup_stale_uploads skips a session whose data file vanishes mid-check and keeps going" do
+    travel_to Time.utc(2026, 12, 7, 12) do
+      vanishing = make_session(started: 25.hours.ago, data: 25.hours.ago)
+      stale = make_session(started: 25.hours.ago)
+      vanishing_data = upload_path(vanishing, "data")
+
+      removed = override_file_method(:mtime, ->(original, path, **) {
+        raise Errno::ENOENT, path if path == vanishing_data
+        original.call(path)
+      }) { store.cleanup_stale_uploads }
+
+      assert_equal [ stale ], removed
+      assert Dir.exist?(upload_path(vanishing))
+    end
+  end
+
+  test "cleanup_stale_uploads skips a session whose startedat vanishes mid-check and keeps going" do
+    travel_to Time.utc(2026, 12, 7, 12) do
+      vanishing = make_session(started: 25.hours.ago)
+      stale = make_session(started: 25.hours.ago)
+      vanishing_startedat = upload_path(vanishing, "startedat")
+
+      removed = override_file_method(:read, ->(original, path, *rest, **kwargs) {
+        raise Errno::ENOENT, path if path == vanishing_startedat
+        original.call(path, *rest, **kwargs)
+      }) { store.cleanup_stale_uploads }
+
+      assert_equal [ stale ], removed
+    end
+  end
 end
