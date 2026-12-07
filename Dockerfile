@@ -69,6 +69,11 @@ USER 1000:1000
 COPY --chown=rails:rails --from=build "${BUNDLE_PATH}" "${BUNDLE_PATH}"
 COPY --chown=rails:rails --from=build /rails /rails
 
+# Thruster read/write timeouts in seconds (0.1.17 default: 30), so large layer
+# uploads and downloads on slow links are not cut off. See docs/INSTALL.md.
+ENV HTTP_READ_TIMEOUT="900" \
+    HTTP_WRITE_TIMEOUT="900"
+
 # Entrypoint prepares the database.
 ENTRYPOINT ["/rails/bin/docker-entrypoint"]
 

@@ -92,6 +92,23 @@ docker compose logs -f caddy      # TLS / proxy logs
 ./install.sh --down               # stop; keeps the data volume
 ```
 
+### Transfer timeouts
+
+The image sets Thruster's `HTTP_READ_TIMEOUT=900` and `HTTP_WRITE_TIMEOUT=900`
+(seconds; Thruster 0.1.17 defaults to 30). The read timeout bounds how long one
+request may take to arrive, headers and body (a layer upload). The write timeout
+bounds how long one response may take to send (a layer download). With the
+30-second default a large layer on a slow link is cut off mid-transfer. Within 900
+seconds a 1 GiB layer needs at least about 1.14 MiB/s; at 2 MiB/s it takes 512
+seconds.
+
+To change them, set the variables in `.env` (Compose) or under `env.clear` in
+`config/deploy.yml` (Kamal); runtime values override the image.
+
+**Not measured end to end.** No transfer has been timed through either deployment
+path (Compose behind Caddy, Kamal behind kamal-proxy). Those front proxies apply
+their own limits, which these variables do not change.
+
 ### Data & backup
 
 All state is on the `lite-docker-registry_lite_docker_registry_storage` Docker volume
