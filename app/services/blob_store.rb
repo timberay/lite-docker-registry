@@ -127,10 +127,7 @@ class BlobStore
 
     candidates = Dir.children(uploads_root).select { |uuid| upload_stale?(uuid, max_age) }
     candidates.select do |uuid|
-      next false unless upload_stale?(uuid, max_age)
-
-      FileUtils.rm_rf(upload_dir(uuid))
-      !Dir.exist?(upload_dir(uuid))
+      upload_stale?(uuid, max_age) && discard_upload_dir(uuid)
     end
   end
 
@@ -138,6 +135,18 @@ class BlobStore
 
   def upload_dir(uuid)
     File.join(@root_path, "uploads", uuid)
+  end
+
+  # Moves the session out of its path in one rename before deleting it, so a
+  # concurrent PATCH/PUT sees the whole session vanish (ENOENT) instead of a
+  # half-deleted directory it could refill. Returns whether the path is gone.
+  def discard_upload_dir(uuid)
+    doomed = File.join(@root_path, "uploads", ".deleting-#{uuid}-#{SecureRandom.hex(4)}")
+    File.rename(upload_dir(uuid), doomed)
+    FileUtils.rm_rf(doomed)
+    true
+  rescue SystemCallError
+    false
   end
 
   def upload_stale?(uuid, max_age)

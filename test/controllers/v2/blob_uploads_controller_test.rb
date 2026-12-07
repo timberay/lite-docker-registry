@@ -485,4 +485,66 @@ class V2::BlobUploadsControllerTest < ActionDispatch::IntegrationTest
     end
     assert Dir.exist?(session_dir(uuid))
   end
+
+  # Pauses the cleanup's recursive delete of this session after it has removed
+  # the data file but before the directory itself, and runs `request` there.
+  def interleave_with_half_deleted_session(uuid, request)
+    original_rm_rf = FileUtils.method(:rm_rf)
+    reached = false
+    FileUtils.define_singleton_method(:rm_rf) do |path, **opts|
+      if !reached && path.to_s.include?(uuid)
+        reached = true
+        data = File.join(path, "data")
+        File.delete(data) if File.exist?(data)
+        request.call
+      end
+      original_rm_rf.call(path, **opts)
+    end
+    CleanupOrphanedBlobsJob.perform_now
+    assert reached, "cleanup never deleted the session: the race seam was not reached"
+  ensure
+    # rm_rf is FileUtils' own singleton method, so put the original back
+    # rather than removing the override.
+    FileUtils.define_singleton_method(:rm_rf, original_rm_rf) if original_rm_rf
+  end
+
+  def start_aged_upload_with(content)
+    uuid = start_upload
+    patch "/v2/#{@repo_name}/blobs/uploads/#{uuid}",
+          params: content,
+          headers: { "CONTENT_TYPE" => "application/octet-stream" }.merge(basic_auth_for)
+    assert_response 202
+    stale = 25.hours.ago.to_time
+    File.write(File.join(session_dir(uuid), "startedat"), stale.iso8601)
+    File.utime(stale, stale, File.join(session_dir(uuid), "data"))
+    uuid
+  end
+
+  test "PUT returns 404 when cleanup has removed the data file but not yet the session directory" do
+    uuid = start_aged_upload_with("hello")
+    digest = DigestCalculator.compute("hello")
+
+    interleave_with_half_deleted_session(uuid, -> {
+      put "/v2/#{@repo_name}/blobs/uploads/#{uuid}?digest=#{digest}", headers: basic_auth_for
+    })
+
+    assert_blob_upload_unknown
+    assert_not Blob.exists?(digest: digest)
+    assert_not Dir.exist?(session_dir(uuid))
+    assert_not BlobUpload.exists?(uuid: uuid)
+  end
+
+  test "PATCH returns 404 when cleanup has removed the data file but not yet the session directory" do
+    uuid = start_aged_upload_with("hello")
+
+    interleave_with_half_deleted_session(uuid, -> {
+      patch "/v2/#{@repo_name}/blobs/uploads/#{uuid}",
+            params: "world",
+            headers: { "CONTENT_TYPE" => "application/octet-stream" }.merge(basic_auth_for)
+    })
+
+    assert_blob_upload_unknown
+    assert_not Dir.exist?(session_dir(uuid))
+    assert_not BlobUpload.exists?(uuid: uuid)
+  end
 end
