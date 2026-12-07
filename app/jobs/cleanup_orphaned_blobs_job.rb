@@ -50,9 +50,24 @@ class CleanupOrphanedBlobsJob < ApplicationJob
   end
 
   def cleanup_orphaned_manifests
-    Manifest.left_joins(:tags).where(tags: { id: nil }).find_each(batch_size: BATCH_SIZE) do |manifest|
+    Manifest.left_joins(:tags).where(tags: { id: nil }).find_each(batch_size: BATCH_SIZE) do |candidate|
+      delete_orphaned_manifest(candidate)
+    end
+  end
+
+  # One transaction per manifest, under the repository lock a push takes to
+  # assign tags: the candidate is re-read inside it and kept if it was deleted
+  # or tagged after selection. Reference decrements, the delete and the
+  # repository size commit or roll back together.
+  def delete_orphaned_manifest(candidate)
+    repository = candidate.repository
+    repository.with_lock do
+      manifest = repository.manifests.find_by(id: candidate.id)
+      next if manifest.nil? || manifest.tags.exists?
+
       manifest.layers.each { |layer| layer.blob.decrement!(:references_count) }
       manifest.destroy!
+      repository.refresh_total_size!
     end
   end
 

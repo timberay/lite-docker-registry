@@ -2,6 +2,7 @@ require "test_helper"
 
 class CleanupOrphanedBlobsJobTest < ActiveJob::TestCase
   include UploadCleanupHelpers
+  include ManifestDeleteHelpers
 
   def setup
     @store_dir = Dir.mktmpdir
@@ -362,6 +363,64 @@ class CleanupOrphanedBlobsJobTest < ActiveJob::TestCase
     end
   end
 
+  # --- delete-auth.DA2: orphan manifests and repository size ---
+
+  test "perform leaves the repository size equal to the remaining layers, down to the last manifest" do
+    repo = orphan_repo
+    a, b, c = store_layer(@blob_store, 100), store_layer(@blob_store, 20), store_layer(@blob_store, 3)
+    orphan = push_manifest(@blob_store, repo.name, [ a, a, b ])
+    kept = push_manifest(@blob_store, repo.name, [ b, c ], tag: "kept")
+    assert_equal 2 * 100 + 20 + 20 + 3, repo.reload.total_size
+
+    CleanupOrphanedBlobsJob.perform_now
+
+    assert_not Manifest.exists?(orphan.id)
+    assert_equal [ 0, 1, 1 ], [ a, b, c ].map { |layer| references_count(layer) }
+    assert_equal 20 + 3, repo.reload.total_size
+
+    repo.tags.find_by!(name: "kept").destroy!
+    CleanupOrphanedBlobsJob.perform_now
+
+    assert_not Manifest.exists?(kept.id)
+    assert_equal [ 0, 0, 0 ], [ a, b, c ].map { |layer| references_count(layer) }
+    assert_equal 0, repo.reload.total_size
+  end
+
+  test "perform rolls back an orphan manifest delete that fails, and the next run deletes it" do
+    repo = orphan_repo
+    a, b = store_layer(@blob_store, 100), store_layer(@blob_store, 20)
+    orphan = push_manifest(@blob_store, repo.name, [ a, a, b ])
+    push_manifest(@blob_store, repo.name, [ b ], tag: "kept")
+    before = delete_state(repo)
+
+    fail_after_size_refresh do
+      assert_raises(RuntimeError) { CleanupOrphanedBlobsJob.perform_now }
+    end
+
+    assert_equal before, delete_state(repo)
+
+    CleanupOrphanedBlobsJob.perform_now
+
+    assert_not Manifest.exists?(orphan.id)
+    assert_equal [ 0, 1 ], [ a, b ].map { |layer| references_count(layer) }
+    assert_equal 20, repo.reload.total_size
+  end
+
+  test "perform keeps an orphan manifest tagged after selection" do
+    repo = orphan_repo
+    a = store_layer(@blob_store, 100)
+    candidate = push_manifest(@blob_store, repo.name, [ a, a ])
+    before = delete_state(repo)
+
+    # A push tagging the candidate commits before the sweep takes the
+    # repository lock it shares with the push path.
+    tag_before_lock(repo) { repo.tags.create!(name: "retagged", manifest: candidate) }
+
+    assert Manifest.exists?(candidate.id), "a manifest tagged after selection must survive"
+    assert_equal before.except(:tags), delete_state(repo).except(:tags)
+    assert_equal 2, references_count(a)
+  end
+
   # cleanup_stale_uploads happy-path companion (older than UPLOAD_TTL -> deleted)
   test "perform removes upload dirs idle for more than 24 hours" do
     uuid = SecureRandom.uuid
@@ -507,6 +566,30 @@ class CleanupOrphanedBlobsJobTest < ActiveJob::TestCase
   end
 
   private
+
+  def orphan_repo
+    Repository.create!(name: "orphan-size-#{SecureRandom.hex(4)}", owner_identity: identities(:tonny_google))
+  end
+
+  # Runs the job, applying the block once just before the job takes the
+  # lock on +repository+.
+  def tag_before_lock(repository)
+    hook = -> { yield }
+    target_id = repository.id
+    fired = false
+    original = Repository.instance_method(:with_lock)
+    Repository.define_method(:with_lock) do |*args, **kwargs, &block|
+      if id == target_id && !fired
+        fired = true
+        hook.call
+      end
+      original.bind_call(self, *args, **kwargs, &block)
+    end
+    CleanupOrphanedBlobsJob.perform_now
+    assert fired, "the sweep never locked the repository: the seam was not reached"
+  ensure
+    Repository.remove_method(:with_lock) if original
+  end
 
   def old_orphan_blob(content, updated_at: 2.hours.ago)
     digest = DigestCalculator.compute(content)
