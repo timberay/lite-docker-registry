@@ -314,4 +314,105 @@ class RepositoryTest < ActiveSupport::TestCase
     assert_equal users(:tonny).primary_identity.email, event.actor
     assert_equal users(:tonny).primary_identity_id, event.actor_identity_id
   end
+
+  # ---------------------------------------------------------------------------
+  # find_or_create_by_name! — first-write race (write-path.R2b)
+  # ---------------------------------------------------------------------------
+
+  test "find_or_create_by_name! creates a missing repository owned by the caller" do
+    repo = Repository.find_or_create_by_name!("first-write", owner_identity_id: identities(:carol_google).id)
+
+    assert repo.persisted?
+    assert_equal identities(:carol_google).id, repo.owner_identity_id
+  end
+
+  test "find_or_create_by_name! returns an existing repository without changing its owner" do
+    existing = Repository.create!(name: "first-write", owner_identity: identities(:tonny_google))
+
+    repo = Repository.find_or_create_by_name!("first-write", owner_identity_id: identities(:carol_google).id)
+
+    assert_equal existing.id, repo.id
+    assert_equal identities(:tonny_google).id, repo.reload.owner_identity_id
+  end
+
+  test "find_or_create_by_name! returns the winner after losing the race on model uniqueness" do
+    winner = Repository.create!(name: "first-write", owner_identity: identities(:tonny_google))
+
+    repo = miss_first_find_by do
+      Repository.find_or_create_by_name!("first-write", owner_identity_id: identities(:carol_google).id)
+    end
+
+    assert_equal winner.id, repo.id
+    assert_equal identities(:tonny_google).id, repo.owner_identity_id
+    assert_equal 1, Repository.where(name: "first-write").count
+  end
+
+  test "find_or_create_by_name! returns the winner after losing the race on the unique index" do
+    winner = Repository.create!(name: "first-write", owner_identity: identities(:tonny_google))
+
+    repo = miss_first_find_by do
+      raise_on_create(ActiveRecord::RecordNotUnique.new("race")) do
+        Repository.find_or_create_by_name!("first-write", owner_identity_id: identities(:carol_google).id)
+      end
+    end
+
+    assert_equal winner.id, repo.id
+    assert_equal identities(:tonny_google).id, repo.owner_identity_id
+  end
+
+  test "find_or_create_by_name! does not succeed when the unique-index winner is missing" do
+    raise_on_create(ActiveRecord::RecordNotUnique.new("race")) do
+      assert_raises(ActiveRecord::RecordNotFound) do
+        Repository.find_or_create_by_name!("first-write", owner_identity_id: identities(:carol_google).id)
+      end
+    end
+    assert_not Repository.exists?(name: "first-write")
+  end
+
+  test "find_or_create_by_name! propagates validation errors that are not only name :taken" do
+    mixed = Repository.new(name: "first-write")
+    mixed.errors.add(:name, :taken)
+    mixed.errors.add(:owner_identity, :blank)
+
+    unrelated = Repository.new(name: "first-write")
+    unrelated.errors.add(:owner_identity, :blank)
+
+    other_record = Tag.new(name: "first-write")
+    other_record.errors.add(:name, :taken)
+
+    [ mixed, unrelated, other_record ].each do |record|
+      error = ActiveRecord::RecordInvalid.new(record)
+      raised = raise_on_create(error) do
+        assert_raises(ActiveRecord::RecordInvalid) do
+          Repository.find_or_create_by_name!("first-write", owner_identity_id: identities(:carol_google).id)
+        end
+      end
+      assert_same error, raised, "#{record.class} #{record.errors.details} must propagate unchanged"
+    end
+  end
+
+  private
+
+  # Simulates the race window: the first lookup misses (the winner has not
+  # committed yet), every later lookup sees the real table.
+  def miss_first_find_by
+    original = Repository.method(:find_by)
+    missed = false
+    Repository.define_singleton_method(:find_by) do |*args, **kwargs|
+      next original.call(*args, **kwargs) if missed
+
+      missed = true
+      nil
+    end
+    yield
+  ensure
+    Repository.singleton_class.send(:remove_method, :find_by)
+  end
+
+  def raise_on_create(error)
+    Repository.define_singleton_method(:create!) { |*, **| raise error }
+    yield
+  ensure
+    Repository.singleton_class.send(:remove_method, :create!)
+  end
 end

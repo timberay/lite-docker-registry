@@ -19,6 +19,30 @@ class Repository < ApplicationRecord
 
   before_save :clear_tag_protection_pattern_unless_custom_regex
 
+  # First write to a repository (blob-upload start, manifest PUT, or a direct
+  # ManifestProcessor call): returns the repository named +name+, creating it
+  # owned by +owner_identity_id+ when absent. Losing the creation race to a
+  # concurrent first write — on the model uniqueness check (:taken) or on the
+  # unique index — returns the winner's row with its owner intact; callers
+  # still run their own write authorization against it. Any other error
+  # propagates unchanged, and a unique-index conflict whose winner cannot be
+  # found raises RecordNotFound instead of succeeding.
+  def self.find_or_create_by_name!(name, owner_identity_id:)
+    find_by(name: name) || create!(name: name, owner_identity_id: owner_identity_id)
+  rescue ActiveRecord::RecordNotUnique
+    find_by!(name: name)
+  rescue ActiveRecord::RecordInvalid => e
+    raise unless name_taken_only?(e.record)
+
+    find_by!(name: name)
+  end
+
+  def self.name_taken_only?(record)
+    record.is_a?(Repository) && record.errors.any? &&
+      record.errors.all? { |error| error.attribute == :name && error.type == :taken }
+  end
+  private_class_method :name_taken_only?
+
   # ---------------------------------------------------------------------------
   # Authorization methods (Stage 2)
   # ---------------------------------------------------------------------------
