@@ -16,11 +16,14 @@ class V2::PingEdgesTest < ActionDispatch::IntegrationTest
     Rails.configuration.x.registry.anonymous_pull_enabled = true
   end
 
-  # e1 — anonymous, anon pull enabled → 200 + version header.
-  test "GET /v2/ anonymous with anonymous_pull_enabled=true returns 200 and version header" do
+  # e1 — anonymous, anon pull enabled → 401 + Basic challenge + version
+  # header: Docker sends stored credentials only after a ping challenge
+  # (delete-auth.DA6).
+  test "GET /v2/ anonymous with anonymous_pull_enabled=true returns 401, Basic challenge and version header" do
     Rails.configuration.x.registry.anonymous_pull_enabled = true
     get "/v2/"
-    assert_response :ok
+    assert_response :unauthorized
+    assert_equal %(Basic realm="Registry"), response.headers["WWW-Authenticate"]
     assert_equal "registry/2.0", response.headers["Docker-Distribution-API-Version"]
   end
 

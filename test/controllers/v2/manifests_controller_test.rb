@@ -143,14 +143,43 @@ class V2::ManifestsControllerTest < ActionDispatch::IntegrationTest
     assert_equal 1, Manifest.last.pull_count
   end
 
-  test "GET /v2/:name/manifests/:reference creates a PullEvent on GET" do
-    put "/v2/#{@repo_name}/manifests/v1.0.0",
-        params: @manifest_payload,
-        headers: { "CONTENT_TYPE" => "application/vnd.docker.distribution.manifest.v2+json" }.merge(basic_auth_for)
+  test "authenticated GET /v2/:name/manifests/:reference creates one PullEvent and bumps both counters" do
+    put_manifest_ref("v1.0.0")
 
-    get "/v2/#{@repo_name}/manifests/v1.0.0"
+    freeze_time do
+      get "/v2/#{@repo_name}/manifests/v1.0.0", headers: basic_auth_for
+      assert_response 200
+      assert_equal [ [ 1, Time.current ] ], Manifest.pluck(:pull_count, :last_pulled_at)
+    end
     assert_equal 1, PullEvent.count
     assert_equal "v1.0.0", PullEvent.last.tag_name
+  end
+
+  # delete-auth.DA6: an anonymous pull keeps the aggregate counters, written
+  # in one statement, and leaves no per-request detail row.
+  test "anonymous GET /v2/:name/manifests/:reference records no PullEvent and updates both counters in one statement" do
+    put_manifest_ref("v1.0.0")
+
+    updates = nil
+    freeze_time do
+      updates = manifest_update_statements { get "/v2/#{@repo_name}/manifests/v1.0.0" }
+      assert_response 200
+      assert_equal [ [ 1, Time.current ] ], Manifest.pluck(:pull_count, :last_pulled_at)
+    end
+    assert_equal 1, updates.size, "expected one UPDATE of manifests, got: #{updates.inspect}"
+    assert_equal 0, PullEvent.count
+  end
+
+  test "HEAD /v2/:name/manifests/:reference creates no PullEvent, anonymous or authenticated" do
+    put_manifest_ref("v1.0.0")
+
+    head "/v2/#{@repo_name}/manifests/v1.0.0"
+    assert_response 200
+    head "/v2/#{@repo_name}/manifests/v1.0.0", headers: basic_auth_for
+    assert_response 200
+
+    assert_equal 0, PullEvent.count
+    assert_equal [ [ 0, nil ] ], Manifest.pluck(:pull_count, :last_pulled_at)
   end
 
   # E-38: PullEvent must capture the request's User-Agent header so we can
@@ -161,7 +190,7 @@ class V2::ManifestsControllerTest < ActionDispatch::IntegrationTest
         headers: { "CONTENT_TYPE" => "application/vnd.docker.distribution.manifest.v2+json" }.merge(basic_auth_for)
 
     user_agent = "docker/24.0.0 (linux)"
-    get "/v2/#{@repo_name}/manifests/v1.0.0", headers: { "HTTP_USER_AGENT" => user_agent }
+    get "/v2/#{@repo_name}/manifests/v1.0.0", headers: { "HTTP_USER_AGENT" => user_agent }.merge(basic_auth_for)
 
     assert_response :ok
     assert_equal user_agent, PullEvent.last.user_agent
@@ -321,6 +350,40 @@ class V2::ManifestsControllerTest < ActionDispatch::IntegrationTest
     assert_response 202
     assert_equal [ 0, 0, 0 ], [ a, b, c ].map { |layer| references_count(layer) }
     assert_equal 0, @repo.reload.total_size
+  end
+
+  # delete-auth.DA6: pull detail rows go in one set-based statement inside
+  # the manifest delete transaction.
+  test "DELETE removes every pull event of the manifest in one statement" do
+    a = store_layer(@blob_store, 100)
+    one = push_manifest(@blob_store, @repo_name, [ a ], tag: "one")
+    two = push_manifest(@blob_store, @repo_name, [ a, a ], tag: "two")
+    assert_not_equal one.id, two.id
+    3.times { add_pull_event(one) }
+    kept = add_pull_event(two)
+
+    deletes = pull_event_delete_statements do
+      delete "/v2/#{@repo_name}/manifests/#{one.digest}", headers: basic_auth_for
+    end
+
+    assert_response 202
+    assert_equal 1, deletes.size, "expected one DELETE of pull_events, got: #{deletes.inspect}"
+    assert_equal [ kept.id ], PullEvent.pluck(:id)
+  end
+
+  test "DELETE keeps the pull events when the delete fails, and a retry removes them" do
+    a = store_layer(@blob_store, 100)
+    one = push_manifest(@blob_store, @repo_name, [ a ], tag: "one")
+    events = Array.new(2) { add_pull_event(one) }
+
+    fail_after_size_refresh do
+      assert_raises(RuntimeError) { delete "/v2/#{@repo_name}/manifests/#{one.digest}", headers: basic_auth_for }
+    end
+    assert_equal events.map(&:id).sort, PullEvent.where(manifest_id: one.id).order(:id).pluck(:id)
+
+    delete "/v2/#{@repo_name}/manifests/#{one.digest}", headers: basic_auth_for
+    assert_response 202
+    assert_equal 0, PullEvent.count
   end
 
   test "DELETE rolls back counts, manifest, tags, audit rows and size when it fails, and a retry succeeds" do
@@ -717,6 +780,32 @@ class V2::ManifestsControllerTest < ActionDispatch::IntegrationTest
   end
 
   private
+
+  def add_pull_event(manifest)
+    PullEvent.create!(manifest: manifest, repository: manifest.repository, tag_name: "one", occurred_at: Time.current)
+  end
+
+  def pull_event_delete_statements
+    statements = []
+    subscriber = ActiveSupport::Notifications.subscribe("sql.active_record") do |*, payload|
+      statements << payload[:sql] if payload[:sql].match?(/\ADELETE FROM "pull_events"/i)
+    end
+    yield
+    statements
+  ensure
+    ActiveSupport::Notifications.unsubscribe(subscriber)
+  end
+
+  def manifest_update_statements
+    statements = []
+    subscriber = ActiveSupport::Notifications.subscribe("sql.active_record") do |*, payload|
+      statements << payload[:sql] if payload[:sql].match?(/\AUPDATE "manifests"/i)
+    end
+    yield
+    statements
+  ensure
+    ActiveSupport::Notifications.unsubscribe(subscriber)
+  end
 
   def put_manifest_ref(reference)
     put "/v2/#{@repo_name}/manifests/#{reference}",

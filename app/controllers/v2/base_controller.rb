@@ -34,17 +34,24 @@ class V2::BaseController < ActionController::API
 
   private
 
+  # GET /v2/ (base#index) is deliberately absent: Docker's legacy client
+  # attaches stored credentials only when this ping answers 401 with a
+  # challenge, so an anonymous 200 made `docker push` fail after `docker
+  # login` and let login accept any password. The cost is that an anonymous
+  # (not logged-in) pull from that client stops at "no basic auth credentials".
   ANONYMOUS_PULL_ENDPOINTS = [
-    %w[base index],
     %w[catalog index],
     %w[tags index],
     %w[manifests show],
     %w[blobs show]
   ].freeze
 
+  # A supplied Authorization header is always judged: falling back to
+  # anonymous would report success to a client with stale credentials.
   def anonymous_pull_allowed?
     return false unless Rails.configuration.x.registry.anonymous_pull_enabled
     return false unless request.get? || request.head?
+    return false if request.authorization.present?
     ANONYMOUS_PULL_ENDPOINTS.include?([ controller_name, action_name ])
   end
 
@@ -54,7 +61,7 @@ class V2::BaseController < ActionController::API
 
     @current_user = result.user
     @current_pat  = result.pat
-    result.pat.update_column(:last_used_at, Time.current)
+    result.pat.touch_last_used!
   end
 
   def render_v2_challenge

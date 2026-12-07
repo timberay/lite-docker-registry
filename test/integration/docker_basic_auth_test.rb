@@ -159,6 +159,29 @@ class DockerBasicAuthTest < ActionDispatch::IntegrationTest
     Rails.configuration.x.registry.anonymous_pull_enabled = prev_anon
   end
 
+  # The legacy Docker client pings GET /v2/ without credentials and attaches
+  # its stored credentials only when that ping answers 401 with a challenge.
+  # An anonymous 200 on the ping made `docker login` accept any password and
+  # `docker push` fail on the first blob upload POST (delete-auth.DA6).
+  test "docker login then push with anonymous pull enabled: the ping challenges so credentials are sent" do
+    Rails.configuration.x.registry.anonymous_pull_enabled = true
+
+    # docker login: ping, then retry with the entered credentials.
+    get "/v2/"
+    assert_response :unauthorized
+    assert_equal %(Basic realm="Registry"), response.headers["WWW-Authenticate"]
+    get "/v2/", headers: basic_auth_for(pat_raw: "oprk_bogus_token")
+    assert_response :unauthorized, "a wrong password must fail docker login"
+    get "/v2/", headers: basic_auth_for
+    assert_response :ok
+
+    # docker push: ping (challenge recorded), then the upload with credentials.
+    get "/v2/"
+    assert_response :unauthorized
+    post "/v2/push-after-login-#{@suffix}/blobs/uploads", headers: basic_auth_for
+    assert_response :accepted
+  end
+
   test "docker login challenge: invalid PAT on /v2/ returns 401 (login fails)" do
     prev_anon = Rails.configuration.x.registry.anonymous_pull_enabled
     Rails.configuration.x.registry.anonymous_pull_enabled = false

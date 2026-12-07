@@ -144,9 +144,14 @@ class V2::ManifestsController < V2::BaseController
     raise Registry::ManifestUnknown, "manifest '#{reference}' not found"
   end
 
+  # Every successful GET bumps the aggregate counters in one statement; only
+  # an authenticated pull adds a per-request detail row.
   def record_pull_event(manifest)
-    manifest.increment!(:pull_count)
-    manifest.update_column(:last_pulled_at, Time.current)
+    now = Time.current
+    Manifest.where(id: manifest.id).update_all(
+      [ "pull_count = COALESCE(pull_count, 0) + 1, last_pulled_at = ?", now ]
+    )
+    return if current_user.nil?
 
     tag_name = ManifestProcessor.digest_reference?(params[:reference]) ? nil : params[:reference]
     PullEvent.create!(
@@ -155,7 +160,7 @@ class V2::ManifestsController < V2::BaseController
       tag_name: tag_name,
       user_agent: request.user_agent,
       remote_ip: request.remote_ip,
-      occurred_at: Time.current
+      occurred_at: now
     )
   end
 end

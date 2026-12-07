@@ -6,7 +6,7 @@ class V2::BaseControllerTest < ActionDispatch::IntegrationTest
 
   test "GET /v2/ returns 200 with empty JSON body" do
     Rails.configuration.x.registry.anonymous_pull_enabled = true
-    get "/v2/"
+    get "/v2/", headers: basic_auth_for
     assert_response 200
     assert_equal({}, JSON.parse(response.body))
   end
@@ -117,6 +117,44 @@ class V2::BaseControllerTest < ActionDispatch::IntegrationTest
     end
   end
 
+  # --- Token usage timestamp: five-minute write interval (delete-auth.DA6) ---
+
+  test "a null last_used_at is written on the first authenticated request" do
+    pat = personal_access_tokens(:tonny_cli_active)
+    pat.update_column(:last_used_at, nil)
+
+    freeze_time do
+      writes = token_usage_writes { post "/v2/myimage/blobs/uploads", headers: basic_auth_for }
+      assert_equal 1, writes
+      assert_equal Time.current, pat.reload.last_used_at
+    end
+  end
+
+  test "a fresh last_used_at (inside five minutes) is not written" do
+    pat = personal_access_tokens(:tonny_cli_active)
+    freeze_time do
+      stamped = (5.minutes - 1.second).ago
+      pat.update_column(:last_used_at, stamped)
+
+      writes = token_usage_writes { post "/v2/myimage/blobs/uploads", headers: basic_auth_for }
+      assert_equal 0, writes
+      assert_equal stamped, pat.reload.last_used_at
+    end
+  end
+
+  test "a due last_used_at (five minutes or older) is written once" do
+    pat = personal_access_tokens(:tonny_cli_active)
+    freeze_time do
+      [ 5.minutes, 2.hours ].each do |age|
+        pat.update_column(:last_used_at, age.ago)
+
+        writes = token_usage_writes { post "/v2/myimage/blobs/uploads", headers: basic_auth_for }
+        assert_equal 1, writes, "age #{age.inspect}"
+        assert_equal Time.current, pat.reload.last_used_at, "age #{age.inspect}"
+      end
+    end
+  end
+
   # --- PAT errors ---
 
   test "with revoked PAT → 401" do
@@ -139,10 +177,13 @@ class V2::BaseControllerTest < ActionDispatch::IntegrationTest
 
   # --- Anonymous pull gate (D5 / tech design §7.3) ---
 
-  test "GET /v2/ without Authorization → 200 (anonymous discovery)" do
+  # The ping challenges even with anonymous pull enabled so Docker attaches
+  # its stored credentials (delete-auth.DA6).
+  test "GET /v2/ without Authorization → 401 + Basic challenge even with anonymous pull enabled" do
     Rails.configuration.x.registry.anonymous_pull_enabled = true
     get "/v2/"
-    assert_response :ok
+    assert_response :unauthorized
+    assert_equal %(Basic realm="Registry"), response.headers["WWW-Authenticate"]
   end
 
   test "GET /v2/ with anonymous_pull_enabled=false → 401" do
@@ -175,5 +216,20 @@ class V2::BaseControllerTest < ActionDispatch::IntegrationTest
     assert_match %r{/help}, detail["help_url"]
     assert_match %r{/help}, body["errors"].first["message"]
     assert_match %r{/settings/tokens}, body["errors"].first["message"]
+  end
+
+  private
+
+  # UPDATE statements that write a token's last_used_at during the block.
+  def token_usage_writes
+    count = 0
+    subscriber = ActiveSupport::Notifications.subscribe("sql.active_record") do |*, payload|
+      sql = payload[:sql]
+      count += 1 if sql.start_with?("UPDATE") && sql.include?("personal_access_tokens") && sql.include?("last_used_at")
+    end
+    yield
+    count
+  ensure
+    ActiveSupport::Notifications.unsubscribe(subscriber)
   end
 end
