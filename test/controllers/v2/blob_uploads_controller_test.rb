@@ -489,23 +489,23 @@ class V2::BlobUploadsControllerTest < ActionDispatch::IntegrationTest
   # Pauses the cleanup's recursive delete of this session after it has removed
   # the data file but before the directory itself, and runs `request` there.
   def interleave_with_half_deleted_session(uuid, request)
-    original_rm_rf = FileUtils.method(:rm_rf)
+    original_rm_r = FileUtils.method(:rm_r)
     reached = false
-    FileUtils.define_singleton_method(:rm_rf) do |path, **opts|
+    FileUtils.define_singleton_method(:rm_r) do |path, **opts|
       if !reached && path.to_s.include?(uuid)
         reached = true
         data = File.join(path, "data")
         File.delete(data) if File.exist?(data)
         request.call
       end
-      original_rm_rf.call(path, **opts)
+      original_rm_r.call(path, **opts)
     end
     CleanupOrphanedBlobsJob.perform_now
     assert reached, "cleanup never deleted the session: the race seam was not reached"
   ensure
-    # rm_rf is FileUtils' own singleton method, so put the original back
+    # rm_r is FileUtils' own singleton method, so put the original back
     # rather than removing the override.
-    FileUtils.define_singleton_method(:rm_rf, original_rm_rf) if original_rm_rf
+    FileUtils.define_singleton_method(:rm_r, original_rm_r) if original_rm_r
   end
 
   def start_aged_upload_with(content)
@@ -546,5 +546,35 @@ class V2::BlobUploadsControllerTest < ActionDispatch::IntegrationTest
     assert_blob_upload_unknown
     assert_not Dir.exist?(session_dir(uuid))
     assert_not BlobUpload.exists?(uuid: uuid)
+  end
+
+  # The cleanup judged the session stale, then this PATCH appended and sized
+  # the chunk before the cleanup moved the directory away. The moved copy now
+  # shows fresh activity, so the cleanup must put it back rather than drop a
+  # chunk the client was told (202) was received.
+  test "PATCH that lands between the cleanup's last check and its move keeps the chunk" do
+    uuid = start_aged_upload_with("hello")
+    original_rename = File.method(:rename)
+    test = self
+    reached = false
+    File.define_singleton_method(:rename) do |from, to|
+      if !reached && from.to_s == test.send(:session_dir, uuid)
+        reached = true
+        test.patch "/v2/#{test.instance_variable_get(:@repo_name)}/blobs/uploads/#{uuid}",
+                   params: "world",
+                   headers: { "CONTENT_TYPE" => "application/octet-stream" }.merge(test.send(:basic_auth_for))
+      end
+      original_rename.call(from, to)
+    end
+
+    CleanupOrphanedBlobsJob.perform_now
+
+    assert reached, "cleanup never moved the session: the race seam was not reached"
+    assert_response 202
+    assert_equal "0-9", response.headers["Range"]
+    assert_equal "helloworld", File.read(File.join(session_dir(uuid), "data"))
+    assert_equal 10, BlobUpload.find_by!(uuid: uuid).byte_offset
+  ensure
+    File.define_singleton_method(:rename, original_rename) if original_rename
   end
 end

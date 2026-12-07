@@ -432,4 +432,19 @@ class CleanupOrphanedBlobsJobTest < ActiveJob::TestCase
     end
     assert_not BlobUpload.exists?(upload.id)
   end
+
+  test "perform keeps the row of a stale session whose directory could not be deleted" do
+    skip "root ignores directory permissions" if Process.uid.zero?
+
+    upload = upload_repo.blob_uploads.create!(uuid: SecureRandom.uuid, created_at: 25.hours.ago)
+    write_session(upload.uuid, started: 25.hours.ago)
+    File.chmod(0o555, session_dir(upload.uuid)) # its files cannot be unlinked
+
+    CleanupOrphanedBlobsJob.perform_now
+
+    assert Dir.exist?(session_dir(upload.uuid)), "the session keeps its path"
+    assert BlobUpload.exists?(upload.id), "the row stays until the directory is really gone"
+  ensure
+    File.chmod(0o755, session_dir(upload.uuid)) if upload && Dir.exist?(session_dir(upload.uuid))
+  end
 end

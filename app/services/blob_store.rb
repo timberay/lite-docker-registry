@@ -125,9 +125,9 @@ class BlobStore
     uploads_root = File.join(@root_path, "uploads")
     return [] unless Dir.exist?(uploads_root)
 
-    candidates = Dir.children(uploads_root).select { |uuid| upload_stale?(uuid, max_age) }
+    candidates = Dir.children(uploads_root).select { |uuid| stale_dir?(upload_dir(uuid), max_age) }
     candidates.select do |uuid|
-      upload_stale?(uuid, max_age) && discard_upload_dir(uuid)
+      stale_dir?(upload_dir(uuid), max_age) && discard_upload_dir(uuid, max_age)
     end
   end
 
@@ -139,18 +139,39 @@ class BlobStore
 
   # Moves the session out of its path in one rename before deleting it, so a
   # concurrent PATCH/PUT sees the whole session vanish (ENOENT) instead of a
-  # half-deleted directory it could refill. Returns whether the path is gone.
-  def discard_upload_dir(uuid)
+  # half-deleted directory it could refill. A chunk or finalize that reached
+  # the session before the move refreshed its activity, so the moved copy is
+  # checked again and put back if it is no longer stale. A failed delete also
+  # puts back what is left, keeping the session's path and row for the next
+  # run. Returns whether the session is gone.
+  def discard_upload_dir(uuid, max_age)
     doomed = File.join(@root_path, "uploads", ".deleting-#{uuid}-#{SecureRandom.hex(4)}")
-    File.rename(upload_dir(uuid), doomed)
-    FileUtils.rm_rf(doomed)
-    true
-  rescue SystemCallError
+    begin
+      File.rename(upload_dir(uuid), doomed)
+    rescue SystemCallError
+      return false
+    end
+
+    begin
+      return restore_upload_dir(doomed, uuid) unless stale_dir?(doomed, max_age)
+
+      FileUtils.rm_r(doomed)
+      true
+    rescue SystemCallError
+      restore_upload_dir(doomed, uuid)
+    end
+  end
+
+  def restore_upload_dir(doomed, uuid)
+    File.rename(doomed, upload_dir(uuid))
+    false
+  rescue SystemCallError => e
+    Rails.logger.warn("BlobStore: could not restore upload #{uuid} from #{doomed}: #{e.message}")
     false
   end
 
-  def upload_stale?(uuid, max_age)
-    activity_at = upload_activity_at(upload_dir(uuid))
+  def stale_dir?(dir, max_age)
+    activity_at = upload_activity_at(dir)
     !activity_at.nil? && activity_at < max_age.ago
   end
 

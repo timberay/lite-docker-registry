@@ -374,4 +374,39 @@ class BlobStoreTest < ActiveSupport::TestCase
       assert_equal [ stale ], removed
     end
   end
+
+  test "cleanup_stale_uploads restores a session it could not fully delete" do
+    skip "root ignores directory permissions" if Process.uid.zero?
+
+    travel_to Time.utc(2026, 12, 7, 12) do
+      uuid = make_session(started: 25.hours.ago, data: 25.hours.ago)
+      File.chmod(0o555, upload_path(uuid)) # its files cannot be unlinked
+
+      assert_equal [], store.cleanup_stale_uploads
+      assert File.exist?(upload_path(uuid, "data")), "the session keeps its path and data"
+      assert_empty Dir.children(File.join(storage_dir, "uploads")) - [ uuid ]
+    ensure
+      File.chmod(0o755, upload_path(uuid)) if uuid && Dir.exist?(upload_path(uuid))
+    end
+  end
+
+  test "cleanup_stale_uploads keeps a session that saw activity between its last check and the move" do
+    travel_to Time.utc(2026, 12, 7, 12) do
+      uuid = make_session(started: 25.hours.ago, data: 25.hours.ago)
+      chunk_landed = false
+
+      removed = override_file_method(:rename, ->(original, from, to, **) {
+        unless chunk_landed
+          chunk_landed = true
+          File.open(upload_path(uuid, "data"), "ab") { |f| f.write("late chunk") }
+          File.utime(Time.current.to_time, Time.current.to_time, upload_path(uuid, "data"))
+        end
+        original.call(from, to)
+      }) { store.cleanup_stale_uploads }
+
+      assert_equal [], removed
+      assert_equal "chunklate chunk", File.read(upload_path(uuid, "data"))
+      assert_empty Dir.children(File.join(storage_dir, "uploads")) - [ uuid ]
+    end
+  end
 end
