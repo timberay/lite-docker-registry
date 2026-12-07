@@ -4,6 +4,7 @@ module Registry
   class BlobUploadUnknown < Error; end
   class ManifestUnknown < Error; end
   class ManifestInvalid < Error; end
+  class ManifestTooLarge < Error; end
   class NameUnknown < Error; end
   class DigestMismatch < Error; end
   class DigestInvalid < Error; end

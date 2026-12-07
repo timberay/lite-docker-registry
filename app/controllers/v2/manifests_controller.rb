@@ -10,6 +10,10 @@ class V2::ManifestsController < V2::BaseController
 
   before_action :set_repository_for_authz, only: [ :destroy ]
 
+  # 413 for a body over the cap (OCI distribution spec, pushing manifests);
+  # the MANIFEST_INVALID code keeps SIZE_INVALID for length mismatches.
+  rescue_from Registry::ManifestTooLarge, with: ->(e) { render_error("MANIFEST_INVALID", e.message, 413) }
+
   def show
     repository = find_repository!
     manifest = find_manifest!(repository, params[:reference])
@@ -39,17 +43,22 @@ class V2::ManifestsController < V2::BaseController
         "Use: docker build --platform linux/amd64 -t <image> ."
     end
 
-    ensure_writable_repository!
+    payload = read_manifest_body!
 
-    payload = request.raw_post
-    manifest = ManifestProcessor.new.call(
-      repo_name,
-      params[:reference],
-      request.content_type,
-      payload,
-      actor: current_user.email,
-      owner_identity: current_user.primary_identity
-    )
+    # One transaction, so a first write the service refuses (an oversized
+    # config among others) does not leave the repository it just created.
+    manifest = Repository.transaction do
+      ensure_writable_repository!
+
+      ManifestProcessor.new.call(
+        repo_name,
+        params[:reference],
+        request.content_type,
+        payload,
+        actor: current_user.email,
+        owner_identity: current_user.primary_identity
+      )
+    end
 
     response.headers["Docker-Content-Digest"] = manifest.digest
     response.headers["Location"] = "/v2/#{repo_name}/manifests/#{manifest.digest}"
@@ -102,6 +111,22 @@ class V2::ManifestsController < V2::BaseController
   def set_repository_for_authz
     @repository = find_repository!
     authorize_for!(:delete)
+  end
+
+  # Reads at most MAX_DOCUMENT_SIZE + 1 bytes. Only the raw CONTENT_LENGTH
+  # header is consulted: request.content_length reads the whole body when a
+  # Transfer-Encoding header is present, and a length may be missing or
+  # understated, so the bounded read is what actually enforces the cap.
+  def read_manifest_body!
+    limit = ManifestProcessor::MAX_DOCUMENT_SIZE
+    declared = request.get_header("CONTENT_LENGTH")
+    too_large = "manifest body exceeds the #{limit}-byte limit"
+    raise Registry::ManifestTooLarge, too_large if declared.present? && declared.to_i > limit
+
+    payload = request.body.read(limit + 1).to_s.b
+    raise Registry::ManifestTooLarge, too_large if payload.bytesize > limit
+
+    payload
   end
 
   # First-pusher-owner pattern, mirroring V2::BlobUploadsController#ensure_repository!.
