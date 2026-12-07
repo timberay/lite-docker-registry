@@ -58,9 +58,12 @@ class CleanupOrphanedBlobsJob < ApplicationJob
   # One transaction per manifest, under the repository lock a push takes to
   # assign tags: the candidate is re-read inside it and kept if it was deleted
   # or tagged after selection. Reference decrements, the delete and the
-  # repository size commit or roll back together.
+  # repository size commit or roll back together. A repository deleted after
+  # selection took its manifests with it, so the candidate is skipped.
   def delete_orphaned_manifest(candidate)
     repository = candidate.repository
+    return if repository.nil?
+
     repository.with_lock do
       manifest = repository.manifests.find_by(id: candidate.id)
       next if manifest.nil? || manifest.tags.exists?
@@ -69,6 +72,8 @@ class CleanupOrphanedBlobsJob < ApplicationJob
       manifest.destroy!
       repository.refresh_total_size!
     end
+  rescue ActiveRecord::RecordNotFound
+    # with_lock re-reads the repository; it was deleted after the read above.
   end
 
   def blob_store

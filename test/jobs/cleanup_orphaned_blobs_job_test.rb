@@ -414,11 +414,33 @@ class CleanupOrphanedBlobsJobTest < ActiveJob::TestCase
 
     # A push tagging the candidate commits before the sweep takes the
     # repository lock it shares with the push path.
-    tag_before_lock(repo) { repo.tags.create!(name: "retagged", manifest: candidate) }
+    before_lock(repo) { repo.tags.create!(name: "retagged", manifest: candidate) }
 
     assert Manifest.exists?(candidate.id), "a manifest tagged after selection must survive"
     assert_equal before.except(:tags), delete_state(repo).except(:tags)
     assert_equal 2, references_count(a)
+  end
+
+  test "perform skips an orphan whose repository is deleted before the job reads it, and finishes the rest" do
+    gone = orphan_repo
+    candidate = push_manifest(@blob_store, gone.name, [ store_layer(@blob_store, 10) ])
+    other, other_orphan, upload = rest_of_sweep
+
+    before_repository_read(candidate) { gone.destroy! }
+
+    assert_not Repository.exists?(gone.id)
+    assert_rest_of_sweep_done(other, other_orphan, upload)
+  end
+
+  test "perform skips an orphan whose repository is deleted before the lock, and finishes the rest" do
+    gone = orphan_repo
+    push_manifest(@blob_store, gone.name, [ store_layer(@blob_store, 10) ])
+    other, other_orphan, upload = rest_of_sweep
+
+    before_lock(gone) { gone.destroy! }
+
+    assert_not Repository.exists?(gone.id)
+    assert_rest_of_sweep_done(other, other_orphan, upload)
   end
 
   # cleanup_stale_uploads happy-path companion (older than UPLOAD_TTL -> deleted)
@@ -571,9 +593,45 @@ class CleanupOrphanedBlobsJobTest < ActiveJob::TestCase
     Repository.create!(name: "orphan-size-#{SecureRandom.hex(4)}", owner_identity: identities(:tonny_google))
   end
 
+  # Work the sweep must still finish after skipping a vanished repository:
+  # an orphan selected after it and a stale upload session.
+  def rest_of_sweep
+    other = orphan_repo
+    other_orphan = push_manifest(@blob_store, other.name, [ store_layer(@blob_store, 20) ])
+    upload = upload_repo.blob_uploads.create!(uuid: SecureRandom.uuid, created_at: 25.hours.ago)
+    write_session(upload.uuid, started: 25.hours.ago)
+    [ other, other_orphan, upload ]
+  end
+
+  def assert_rest_of_sweep_done(other, other_orphan, upload)
+    assert_not Manifest.exists?(other_orphan.id), "an orphan selected after the vanished repository is still deleted"
+    assert_equal 0, other.reload.total_size
+    assert_not BlobUpload.exists?(upload.id), "stale upload sessions are still cleaned"
+  end
+
+  # Runs the job, applying the block once after the selection query yielded
+  # +candidate+ and before the job reads its repository.
+  def before_repository_read(candidate)
+    hook = -> { yield }
+    target_id = candidate.id
+    fired = false
+    original = Manifest.instance_method(:repository)
+    Manifest.define_method(:repository) do |*args|
+      if id == target_id && !fired
+        fired = true
+        hook.call
+      end
+      original.bind_call(self, *args)
+    end
+    CleanupOrphanedBlobsJob.perform_now
+    assert fired, "the sweep never read the candidate's repository: the seam was not reached"
+  ensure
+    Manifest.remove_method(:repository) if original
+  end
+
   # Runs the job, applying the block once just before the job takes the
   # lock on +repository+.
-  def tag_before_lock(repository)
+  def before_lock(repository)
     hook = -> { yield }
     target_id = repository.id
     fired = false
