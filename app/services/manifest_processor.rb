@@ -70,7 +70,7 @@ class ManifestProcessor
 
       assign_tag!(repository, tag_name, manifest, actor: actor) if tag_name
 
-      update_repository_size!(repository)
+      repository.refresh_total_size!
 
       manifest
     end
@@ -173,10 +173,5 @@ class ManifestProcessor
         occurred_at: Time.current
       )
     end
-  end
-
-  def update_repository_size!(repository)
-    total = repository.manifests.joins(layers: :blob).sum("blobs.size")
-    repository.update_column(:total_size, total)
   end
 end
