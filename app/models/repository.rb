@@ -53,6 +53,15 @@ class Repository < ApplicationRecord
     update_column(:total_size, manifests.joins(layers: :blob).sum("blobs.size"))
   end
 
+  # Runs the block in a transaction holding this repository's row lock (the
+  # lock a push takes to attach tags) and yields a freshly loaded instance, so
+  # tag protection is judged on the committed policy, not on this object's
+  # possibly stale attributes or memoized pattern.
+  def with_fresh_lock
+    fresh = self.class.find(id)
+    fresh.with_lock { yield fresh }
+  end
+
   # ---------------------------------------------------------------------------
   # Authorization methods (Stage 2)
   # ---------------------------------------------------------------------------
@@ -109,12 +118,15 @@ class Repository < ApplicationRecord
 
   # Raises Registry::TagProtected when the tag is protected and the operation
   # would mutate it. Used by ManifestProcessor (PUT), TagsController#destroy
-  # (Web UI DELETE), V2::ManifestsController#destroy (Registry DELETE), and
-  # EnforceRetentionPolicyJob (retention skip).
+  # (Web UI DELETE) and V2::ManifestsController#destroy (Registry DELETE);
+  # EnforceRetentionPolicyJob skips via tag_protected?. The deletes call it on
+  # the instance yielded by with_fresh_lock.
   #
   # @param tag_name [String]
-  # @param new_digest [String, nil] for PUT, the digest being pushed; same
-  #   digest as existing tag is idempotent (CI retry safety) and does not raise.
+  # @param new_digest [String, nil] for PUT, the digest being pushed. The
+  #   first creation of a protected tag and a same-digest retry (CI retry
+  #   safety) do not raise; only replacing it with another digest does.
+  #   Without new_digest (a delete) a protected tag always raises.
   # @param existing_tag [Tag, nil] pass an already-loaded Tag to avoid a
   #   duplicate `tags.find_by(name:)` query when the caller already has it.
   def enforce_tag_protection!(tag_name, new_digest: nil, existing_tag: :unset)
@@ -122,7 +134,7 @@ class Repository < ApplicationRecord
 
     if new_digest
       current = existing_tag.equal?(:unset) ? tags.find_by(name: tag_name) : existing_tag
-      return if current && current.manifest.digest == new_digest
+      return if current.nil? || current.manifest.digest == new_digest
     end
 
     raise Registry::TagProtected.new(tag: tag_name, policy: tag_protection_policy)

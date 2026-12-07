@@ -1,6 +1,8 @@
 require "test_helper"
 
 class TagsControllerTest < ActionDispatch::IntegrationTest
+  include TagDeleteHelpers
+
   setup do
     @repo = Repository.create!(
       name: "example",
@@ -51,6 +53,54 @@ class TagsControllerTest < ActionDispatch::IntegrationTest
     assert_no_difference -> { TagEvent.count } do
       delete "/repositories/#{@repo.name}/tags/#{@tag.name}"
     end
+  end
+
+  test "DELETE /repositories/:name/tags/:name honors a custom regex changed after the request loaded the repository" do
+    @repo.update!(tag_protection_policy: "custom_regex", tag_protection_pattern: "^keep-")
+
+    assert_no_difference -> { TagEvent.count } do
+      on_delete_authorization(-> { @repo.update!(tag_protection_pattern: '^v\d') }) do
+        delete "/repositories/#{@repo.name}/tags/#{@tag.name}"
+      end
+    end
+
+    assert_redirected_to repository_path(@repo.name)
+    assert_includes flash[:alert], "protected"
+    assert_includes flash[:alert], "custom_regex"
+    assert Tag.exists?(@tag.id), "a tag protected before the check must survive"
+  end
+
+  test "DELETE /repositories/:name/tags/:name keeps a same-name tag recreated after the request loaded the tag" do
+    other = @repo.manifests.create!(digest: "sha256:other", media_type: @manifest.media_type, payload: "{}", size: 2)
+    recreated = nil
+    replace = lambda do
+      Tag.find(@tag.id).destroy!
+      recreated = @repo.tags.create!(name: @tag.name, manifest: other)
+    end
+
+    assert_no_difference -> { TagEvent.count } do
+      on_delete_authorization(replace) do
+        delete "/repositories/#{@repo.name}/tags/#{@tag.name}"
+      end
+    end
+
+    assert_response :not_found
+    assert Tag.exists?(recreated.id), "a tag recreated under the same name must not be deleted"
+  end
+
+  test "DELETE /repositories/:name/tags/:name rolls back the audit row when the tag deletion fails, and a retry succeeds" do
+    on_first_tag_destroy(raise_error: RuntimeError.new("injected failure after the audit row")) do
+      assert_raises(RuntimeError) { delete "/repositories/#{@repo.name}/tags/#{@tag.name}" }
+    end
+
+    assert_equal 0, TagEvent.where(repository: @repo, tag_name: @tag.name).count, "no audit row without the delete"
+    assert Tag.exists?(@tag.id)
+
+    delete "/repositories/#{@repo.name}/tags/#{@tag.name}"
+
+    assert_redirected_to repository_path(@repo.name)
+    assert_not Tag.exists?(@tag.id)
+    assert_equal 1, TagEvent.where(repository: @repo, tag_name: @tag.name, action: "delete").count
   end
 
   # --- Task 2.6: Web UI actor 실명화 ---

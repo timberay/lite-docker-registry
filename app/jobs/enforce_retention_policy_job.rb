@@ -19,18 +19,24 @@ class EnforceRetentionPolicyJob < ApplicationJob
       scope = scope.where.not(name: "latest") if protect_latest
 
       scope.find_each do |tag|
-        # OV-2 (P0): do not touch tags protected by repo policy.
-        next if manifest.repository.tag_protected?(tag.name)
+        # Each tag is re-read and judged on a freshly loaded repository under
+        # the row lock a push takes, in one transaction with its audit row:
+        # a tag moved by a push or protected by a policy change made before
+        # the check is kept (OV-2), and a failed delete leaves no audit row.
+        manifest.repository.with_fresh_lock do |repository|
+          current = repository.tags.find_by(id: tag.id, manifest_id: manifest.id)
+          next if current.nil? || repository.tag_protected?(current.name)
 
-        TagEvent.create!(
-          repository: manifest.repository,
-          tag_name: tag.name,
-          action: "delete",
-          previous_digest: manifest.digest,
-          actor: "retention-policy",
-          occurred_at: Time.current
-        )
-        tag.destroy!
+          TagEvent.create!(
+            repository: repository,
+            tag_name: current.name,
+            action: "delete",
+            previous_digest: manifest.digest,
+            actor: "retention-policy",
+            occurred_at: Time.current
+          )
+          current.destroy!
+        end
       end
     end
   end

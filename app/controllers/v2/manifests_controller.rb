@@ -57,17 +57,20 @@ class V2::ManifestsController < V2::BaseController
   end
 
   def destroy
-    manifest = find_manifest!(@repository, params[:reference])
-
-    manifest.tags.each { |tag| @repository.enforce_tag_protection!(tag.name) }
-
-    # Audit events, tag removal, blob ref decrements, the manifest delete and
-    # the repository size must be all-or-nothing: a mid-sequence failure must
+    # Protection is judged on a freshly loaded repository under the row lock
+    # a push takes, against the manifest's current tags, and in the same
+    # transaction as the audit events, tag removal, blob ref decrements, the
+    # manifest delete and the repository size: a policy change or a tag
+    # attached before the check is honored, and a mid-sequence failure must
     # not leak ref counts, leave dangling tag/event rows or a stale size.
-    ActiveRecord::Base.transaction do
+    @repository.with_fresh_lock do |repository|
+      manifest = find_manifest!(repository, params[:reference])
+
+      manifest.tags.each { |tag| repository.enforce_tag_protection!(tag.name) }
+
       manifest.tags.each do |tag|
         TagEvent.create!(
-          repository: @repository,
+          repository: repository,
           tag_name: tag.name,
           action: "delete",
           previous_digest: manifest.digest,
@@ -84,10 +87,14 @@ class V2::ManifestsController < V2::BaseController
       end
 
       manifest.destroy!
-      @repository.refresh_total_size!
+      repository.refresh_total_size!
     end
 
     head :accepted
+  rescue ActiveRecord::RecordNotFound
+    # The repository was deleted after authorization, before the fresh
+    # re-read (find_manifest! maps its own misses to MANIFEST_UNKNOWN).
+    raise Registry::NameUnknown, "repository '#{repo_name}' not found"
   end
 
   private

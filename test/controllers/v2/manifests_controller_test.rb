@@ -3,6 +3,7 @@ require "test_helper"
 class V2::ManifestsControllerTest < ActionDispatch::IntegrationTest
   include RepositoryRaceHelpers
   include ManifestDeleteHelpers
+  include TagDeleteHelpers
 
   def config_content
     @config_content ||= File.read(Rails.root.join("test/fixtures/configs/image_config.json"))
@@ -344,6 +345,72 @@ class V2::ManifestsControllerTest < ActionDispatch::IntegrationTest
   end
 
   # Tag protection tests — protected_repo and its tag set up inline in each test
+
+  test "a protected tag can be created and re-pushed with the same digest, but not replaced or deleted" do
+    @repo.update!(tag_protection_policy: "semver")
+    headers = { "CONTENT_TYPE" => "application/vnd.docker.distribution.manifest.v2+json" }.merge(basic_auth_for)
+
+    put "/v2/#{@repo_name}/manifests/v1.0.0", params: @manifest_payload, headers: headers
+    assert_response 201, "first creation of a protected tag must succeed"
+    digest = response.headers["Docker-Content-Digest"]
+
+    put "/v2/#{@repo_name}/manifests/v1.0.0", params: @manifest_payload, headers: headers
+    assert_response 201, "an equal-digest retry must succeed"
+
+    replacement = push_manifest(@blob_store, @repo_name, [ store_layer(@blob_store, 10) ])
+    put "/v2/#{@repo_name}/manifests/v1.0.0", params: replacement.payload, headers: headers
+    assert_response 409
+    assert_equal "DENIED", JSON.parse(response.body)["errors"].first["code"]
+
+    delete "/v2/#{@repo_name}/manifests/v1.0.0", headers: basic_auth_for
+    assert_response 409
+    assert_equal digest, @repo.tags.find_by!(name: "v1.0.0").manifest.digest
+  end
+
+  test "registry DELETE honors a custom regex changed after the request loaded the repository" do
+    @repo.update!(tag_protection_policy: "custom_regex", tag_protection_pattern: "^keep-")
+    manifest = push_manifest(@blob_store, @repo_name, [ store_layer(@blob_store, 10) ], tag: "release-1")
+    before = delete_state(@repo)
+
+    on_delete_authorization(-> { @repo.update!(tag_protection_pattern: "^release-") }) do
+      delete "/v2/#{@repo_name}/manifests/#{manifest.digest}", headers: basic_auth_for
+    end
+
+    assert_response 409
+    assert_equal "release-1", JSON.parse(response.body)["errors"].first["detail"]["tag"]
+    assert_equal before, delete_state(@repo), "a refused delete must leave no audit row or partial delete"
+  end
+
+  # Guard: the manifest's tags are read at the in-transaction check, so a
+  # protected tag attached before it blocks the delete of every tag.
+  test "registry DELETE refuses when a protected tag is attached to the manifest before the check" do
+    @repo.update!(tag_protection_policy: "semver")
+    manifest = push_manifest(@blob_store, @repo_name, [ store_layer(@blob_store, 10) ], tag: "latest")
+    before = nil
+    attach = lambda do
+      @repo.tags.create!(name: "v1.0.0", manifest: manifest)
+      before = delete_state(@repo)
+    end
+
+    on_delete_authorization(attach) do
+      delete "/v2/#{@repo_name}/manifests/#{manifest.digest}", headers: basic_auth_for
+    end
+
+    assert_response 409
+    assert_equal "v1.0.0", JSON.parse(response.body)["errors"].first["detail"]["tag"]
+    assert_equal before, delete_state(@repo), "the unprotected tag and its audit must not be deleted either"
+  end
+
+  test "registry DELETE answers NAME_UNKNOWN when the repository is deleted after the request loaded it" do
+    manifest = push_manifest(@blob_store, @repo_name, [ store_layer(@blob_store, 10) ], tag: "x")
+
+    on_delete_authorization(-> { Repository.find(@repo.id).destroy! }) do
+      delete "/v2/#{@repo_name}/manifests/#{manifest.digest}", headers: basic_auth_for
+    end
+
+    assert_response 404
+    assert_equal "NAME_UNKNOWN", JSON.parse(response.body)["errors"].first["code"]
+  end
 
   test "DELETE /v2/:name/manifests/:digest when connected tag is protected returns 409 Conflict with DENIED envelope" do
     repo = Repository.create!(name: "example", tag_protection_policy: "semver", owner_identity: identities(:tonny_google))

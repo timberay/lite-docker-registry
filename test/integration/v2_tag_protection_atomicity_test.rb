@@ -19,10 +19,10 @@ require "test_helper"
 # worker for this file. Each thread takes its own connection from the pool
 # to avoid leaking `ActiveRecord` connections back to the main thread.
 #
-# Note on protection semantics: `Repository#enforce_tag_protection!` denies
-# ALL mutations of a protected tag, including creation, EXCEPT when the new
-# digest equals the existing tag's digest (CI retry safety). So to exercise
-# the race meaningfully, we seed a baseline tag while the policy is "none"
+# Note on protection semantics: `Repository#enforce_tag_protection!` allows a
+# push only to create a protected tag or re-push its existing digest (CI
+# retry safety); replacing it with another digest is denied. To exercise the
+# race on an existing tag, we seed a baseline tag while the policy is "none"
 # and then flip it to a protective policy before racing. This mirrors the
 # pattern used in `test/integration/v2_tag_protection_mount_bypass_test.rb`.
 class V2TagProtectionAtomicityTest < ActionDispatch::IntegrationTest
