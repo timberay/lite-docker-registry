@@ -372,6 +372,37 @@ class ManifestProcessorTest < ActiveSupport::TestCase
       "re-pushing the identical manifest must not inflate references_count"
   end
 
+  # A manifest may list the same layer blob at more than one position. Each
+  # position is its own Layer row, holds its own reference, and counts toward
+  # the repository's logical size.
+  test "call stores a manifest that lists the same layer blob twice" do
+    layer = { mediaType: "application/vnd.docker.image.rootfs.diff.tar.gzip", size: layer1_content.bytesize, digest: layer1_digest }
+    payload = {
+      schemaVersion: 2,
+      mediaType: "application/vnd.docker.distribution.manifest.v2+json",
+      config: { mediaType: "application/vnd.docker.container.image.v1+json", size: config_content.bytesize, digest: config_digest },
+      layers: [ layer, layer ]
+    }.to_json
+
+    2.times do
+      manifest = processor.call("repo-dup-layer", "v1", "application/vnd.docker.distribution.manifest.v2+json", payload, actor: "anonymous", owner_identity: identities(:tonny_google))
+
+      blob = Blob.find_by!(digest: layer1_digest)
+      assert_equal [ [ 0, blob.id ], [ 1, blob.id ] ], manifest.layers.order(:position).pluck(:position, :blob_id)
+      assert_equal 2, blob.references_count
+      assert_equal 2 * layer1_content.bytesize, Repository.find_by!(name: "repo-dup-layer").total_size
+    end
+  end
+
+  test "layers keep one row per position within a manifest" do
+    manifest = processor.call("repo-layer-position", "v1", "application/vnd.docker.distribution.manifest.v2+json", manifest_json, actor: "anonymous", owner_identity: identities(:tonny_google))
+    blob = Blob.find_by!(digest: layer1_digest)
+
+    assert_raises(ActiveRecord::RecordNotUnique) do
+      Layer.insert_all!([ { manifest_id: manifest.id, blob_id: blob.id, position: 0 } ])
+    end
+  end
+
   # G4 — first push assigns ownership to the authenticated pusher, not an admin.
   # The processor no longer looks up an admin User; the new repository's owner
   # is the identity passed by the caller. This succeeds even when no admin User

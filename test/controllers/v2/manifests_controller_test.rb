@@ -239,6 +239,30 @@ class V2::ManifestsControllerTest < ActionDispatch::IntegrationTest
     assert_equal 0, repo.tags.count
   end
 
+  test "PUT stores a manifest with the same layer twice and DELETE releases both references" do
+    layer = { mediaType: "application/vnd.docker.image.rootfs.diff.tar.gzip", size: @layer_content.bytesize, digest: @layer_digest }
+    payload = JSON.parse(@manifest_payload).merge("layers" => [ layer, layer ]).to_json
+    blob = Blob.find_by!(digest: @layer_digest)
+
+    2.times do
+      put "/v2/#{@repo_name}/manifests/v1",
+          params: payload,
+          headers: { "CONTENT_TYPE" => "application/vnd.docker.distribution.manifest.v2+json" }.merge(basic_auth_for)
+
+      assert_response 201
+      manifest = @repo.manifests.find_by!(digest: response.headers["Docker-Content-Digest"])
+      assert_equal [ [ 0, blob.id ], [ 1, blob.id ] ], manifest.layers.order(:position).pluck(:position, :blob_id)
+      assert_equal 2, blob.reload.references_count
+      assert_equal 2 * @layer_content.bytesize, @repo.reload.total_size
+    end
+
+    delete "/v2/#{@repo_name}/manifests/#{response.headers["Docker-Content-Digest"]}", headers: basic_auth_for
+
+    assert_response 202
+    assert_equal 0, blob.reload.references_count
+    assert_equal 0, Layer.where(blob_id: blob.id).count
+  end
+
   test "DELETE manifest is atomic: a failure mid-delete rolls back tag and ref decrements" do
     repo = Repository.create!(name: "atomic-del-#{SecureRandom.hex(4)}", owner_identity: identities(:tonny_google))
     manifest = repo.manifests.create!(

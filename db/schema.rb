@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_06_08_045049) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_07_133653) do
   create_table "blob_uploads", force: :cascade do |t|
     t.bigint "byte_offset", default: 0
     t.datetime "created_at", null: false
@@ -51,7 +51,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_06_08_045049) do
     t.integer "manifest_id", null: false
     t.integer "position", null: false
     t.index ["blob_id"], name: "index_layers_on_blob_id"
-    t.index ["manifest_id", "blob_id"], name: "index_layers_on_manifest_id_and_blob_id", unique: true
     t.index ["manifest_id", "position"], name: "index_layers_on_manifest_id_and_position", unique: true
     t.index ["manifest_id"], name: "index_layers_on_manifest_id"
   end
