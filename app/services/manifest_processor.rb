@@ -1,4 +1,8 @@
 class ManifestProcessor
+  # The one cap for both the manifest body and the config blob it references
+  # (4 MiB). Layers are not capped.
+  MAX_DOCUMENT_SIZE = 4_194_304
+
   # The one place that classifies a manifest reference. A reference with a
   # colon is a digest candidate and must be the canonical form the calculator
   # produces; anything else with a colon (other algorithms, uppercase hex,
@@ -32,6 +36,11 @@ class ManifestProcessor
       raise Registry::ManifestInvalid, "layer blob not found: #{d}" unless @blob_store.exists?(d)
     end
 
+    # Read before the fallback repository create below, so an oversized config
+    # writes nothing. A blob's bytes never change, so reading it outside the
+    # repository lock sees the same content.
+    config_data = extract_config(config_digest)
+
     # First-pusher-owner: a repository created here is owned by the caller's
     # identity (the authenticated pusher), never an admin. The controller
     # normally creates the repo before reaching this point, so this branch is a
@@ -53,7 +62,6 @@ class ManifestProcessor
       end
 
       manifest = repository.manifests.find_or_initialize_by(digest: digest)
-      config_data = extract_config(config_digest)
 
       manifest.assign_attributes(
         media_type: content_type,
@@ -112,10 +120,15 @@ class ManifestProcessor
     end
   end
 
+  # The opened file's real size is judged before any byte is read; the size
+  # the manifest declares for the config is not trusted.
   def extract_config(config_digest)
     config_io = @blob_store.get(config_digest)
+    if config_io.size > MAX_DOCUMENT_SIZE
+      raise Registry::ManifestInvalid,
+        "config blob #{config_digest} is #{config_io.size} bytes, over the #{MAX_DOCUMENT_SIZE}-byte limit"
+    end
     config_json = config_io.read
-    config_io.close
     parsed = JSON.parse(config_json)
 
     {
@@ -125,6 +138,8 @@ class ManifestProcessor
     }
   rescue JSON::ParserError
     { architecture: nil, os: nil, config_json: nil }
+  ensure
+    config_io&.close
   end
 
   def create_layers!(manifest, layers_data)

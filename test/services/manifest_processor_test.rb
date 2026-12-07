@@ -519,6 +519,36 @@ class ManifestProcessorTest < ActiveSupport::TestCase
     assert_equal 0, Manifest.count
   end
 
+  # write-path.D3 — the config file's real size is judged before it is read,
+  # the file is closed on the refusal, and nothing is written.
+  test "call refuses a config file over the limit without reading it and closes it" do
+    big_config = "a" * (ManifestProcessor::MAX_DOCUMENT_SIZE + 1)
+    big_digest = DigestCalculator.compute(big_config)
+    blob_store.put(big_digest, StringIO.new(big_config))
+    payload = JSON.parse(manifest_json).tap { |m| m["config"].merge!("digest" => big_digest, "size" => 10) }.to_json
+
+    opened = []
+    reads = 0
+    real_get = blob_store.method(:get)
+    blob_store.define_singleton_method(:get) do |digest|
+      real_get.call(digest).tap do |file|
+        opened << file
+        file.define_singleton_method(:read) { |*args| reads += 1; super(*args) }
+      end
+    end
+
+    error = assert_raises(Registry::ManifestInvalid) do
+      processor.call("big-config-repo", "v1", "application/vnd.docker.distribution.manifest.v2+json", payload,
+                     actor: "anonymous", owner_identity: identities(:tonny_google))
+    end
+
+    assert_includes error.message, "config blob"
+    assert_equal 1, opened.size
+    assert opened.first.closed?, "the config file must be closed on the refusal"
+    assert_equal 0, reads
+    assert_not Repository.exists?(name: "big-config-repo")
+  end
+
   private
 
   def call_with_reference(repo_name, reference)
