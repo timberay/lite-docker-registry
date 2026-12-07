@@ -1,6 +1,13 @@
 class BlobStore
   CHUNK_SIZE = 64 * 1024 # 64KB
 
+  # Idle time after which an upload session is reclaimed. Distinct from the
+  # 1-hour grace for published blobs (CleanupOrphanedBlobsJob::RECENT_GRACE).
+  UPLOAD_TTL = 24.hours
+
+  # Prefix of a session directory the cleanup has moved out of its live path.
+  DISCARDED_UPLOAD_PREFIX = ".deleting-"
+
   # `<algorithm>:<hex>` with the algorithm-specific hex length. Digests become
   # filesystem paths, so anything else (e.g. `sha256:../../x`) is refused.
   DIGEST_FORMAT = /\A(?:sha256:\h{64}|sha512:\h{128})\z/
@@ -107,23 +114,28 @@ class BlobStore
     FileUtils.rm_rf(upload_dir(uuid))
   end
 
-  def cleanup_stale_uploads(max_age: 1.hour)
+  def upload_exists?(uuid)
+    Dir.exist?(upload_dir(uuid))
+  end
+
+  # Removes upload session directories idle for longer than max_age and returns
+  # the uuids whose directories are now gone. Activity is the data file's mtime
+  # (last chunk) or, before any chunk, the time recorded in startedat. A
+  # directory whose activity cannot be determined is left for the operator.
+  # Each candidate is re-checked right before deletion so a chunk that lands
+  # during the scan keeps the session alive. Residue of an earlier failed
+  # delete is unreachable, so it is removed again without an activity check
+  # and never reported.
+  def cleanup_stale_uploads(max_age: UPLOAD_TTL)
     uploads_root = File.join(@root_path, "uploads")
-    return unless Dir.exist?(uploads_root)
+    return [] unless Dir.exist?(uploads_root)
 
-    Dir.each_child(uploads_root) do |uuid|
-      dir = File.join(uploads_root, uuid)
-      startedat_path = File.join(dir, "startedat")
-      next unless File.exist?(startedat_path)
+    residue, uuids = Dir.children(uploads_root).partition { |name| name.start_with?(DISCARDED_UPLOAD_PREFIX) }
+    residue.each { |name| remove_discarded(File.join(uploads_root, name)) }
 
-      started_at = begin
-        Time.parse(File.read(startedat_path))
-      rescue ArgumentError, TypeError
-        # Corrupt startedat — leave the dir alone rather than crashing the
-        # daily cron job. Operators can clean it up manually.
-        next
-      end
-      FileUtils.rm_rf(dir) if started_at < max_age.ago
+    candidates = uuids.select { |uuid| stale_dir?(upload_dir(uuid), max_age) }
+    candidates.select do |uuid|
+      stale_dir?(upload_dir(uuid), max_age) && discard_upload_dir(uuid, max_age)
     end
   end
 
@@ -131,5 +143,60 @@ class BlobStore
 
   def upload_dir(uuid)
     File.join(@root_path, "uploads", uuid)
+  end
+
+  # Moves the session out of its path in one rename before deleting it, so a
+  # concurrent PATCH/PUT sees the whole session vanish (ENOENT) instead of a
+  # half-deleted directory it could refill. A chunk or finalize that reached
+  # the session before the move refreshed its activity, so the moved copy is
+  # checked again and, still untouched, put back if it is no longer stale.
+  # Once deletion has started the session is never put back: a failed delete
+  # leaves its residue out of reach for a later run. Returns whether the
+  # session is gone from its live path.
+  def discard_upload_dir(uuid, max_age)
+    doomed = File.join(@root_path, "uploads", "#{DISCARDED_UPLOAD_PREFIX}#{uuid}-#{SecureRandom.hex(4)}")
+    begin
+      File.rename(upload_dir(uuid), doomed)
+    rescue SystemCallError
+      return false
+    end
+    return restore_upload_dir(doomed, uuid) unless stale_dir?(doomed, max_age)
+
+    remove_discarded(doomed)
+    true
+  end
+
+  def remove_discarded(path)
+    FileUtils.rm_r(path)
+  rescue SystemCallError => e
+    Rails.logger.warn("BlobStore: could not remove discarded upload #{path}, a later cleanup retries: #{e.message}")
+  end
+
+  def restore_upload_dir(doomed, uuid)
+    File.rename(doomed, upload_dir(uuid))
+    false
+  rescue SystemCallError => e
+    Rails.logger.warn("BlobStore: could not restore upload #{uuid} from #{doomed}: #{e.message}")
+    false
+  end
+
+  def stale_dir?(dir, max_age)
+    activity_at = upload_activity_at(dir)
+    !activity_at.nil? && activity_at < max_age.ago
+  end
+
+  def upload_activity_at(dir)
+    data_path = File.join(dir, "data")
+    return File.mtime(data_path) if File.exist?(data_path)
+
+    startedat_path = File.join(dir, "startedat")
+    return unless File.exist?(startedat_path)
+
+    Time.iso8601(File.read(startedat_path).strip)
+  rescue ArgumentError, SystemCallError
+    # Corrupt or unreadable startedat, or the session vanished mid-check
+    # (finished upload or another cleanup run): nothing to judge, so keep this
+    # one and let the cleanup carry on with the others.
+    nil
   end
 end
