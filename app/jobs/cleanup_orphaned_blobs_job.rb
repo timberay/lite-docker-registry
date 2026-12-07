@@ -3,16 +3,6 @@ class CleanupOrphanedBlobsJob < ApplicationJob
 
   BATCH_SIZE = 100
 
-  # Blobs touched within this window are treated as in-flight pushes: the client
-  # has uploaded, cross-repo mounted, HEAD-checked, or re-finalized the blob and
-  # is about to PUT the manifest that references it. Deleting them mid-push would
-  # fail the push with "layer blob not found". Keyed on updated_at (bumped by
-  # every blob access — see BlobsController#show, BlobUploadsController) so a
-  # long-lived blob that is briefly unreferenced but re-touched by a fresh push
-  # is not reclaimed out from under it. This is the published-blob grace; it
-  # is separate from the 24-hour upload session idle TTL (BlobStore::UPLOAD_TTL).
-  RECENT_GRACE = 1.hour
-
   def perform
     cleanup_orphaned_blobs
     cleanup_orphaned_manifests
@@ -40,7 +30,7 @@ class CleanupOrphanedBlobsJob < ApplicationJob
     # layer OR as the config blob — is never deleted even when its counter is
     # wrong. The counter is an index; real manifest references are the truth.
     Blob.where("references_count <= 0")
-        .where("updated_at < ?", RECENT_GRACE.ago)
+        .where("updated_at < ?", Blob::GRACE_PERIOD.ago)
         .find_each(batch_size: BATCH_SIZE) do |blob|
       blob.reload
       next if blob.references_count > 0
