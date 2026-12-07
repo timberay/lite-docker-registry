@@ -61,9 +61,9 @@ class V2::ManifestsController < V2::BaseController
 
     manifest.tags.each { |tag| @repository.enforce_tag_protection!(tag.name) }
 
-    # Audit events, tag removal, blob ref decrements, and the manifest delete
-    # must be all-or-nothing: a mid-sequence failure must not leak ref counts or
-    # leave dangling tag/event rows.
+    # Audit events, tag removal, blob ref decrements, the manifest delete and
+    # the repository size must be all-or-nothing: a mid-sequence failure must
+    # not leak ref counts, leave dangling tag/event rows or a stale size.
     ActiveRecord::Base.transaction do
       manifest.tags.each do |tag|
         TagEvent.create!(
@@ -84,6 +84,7 @@ class V2::ManifestsController < V2::BaseController
       end
 
       manifest.destroy!
+      @repository.refresh_total_size!
     end
 
     head :accepted

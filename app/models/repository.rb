@@ -46,6 +46,13 @@ class Repository < ApplicationRecord
   end
   private_class_method :name_taken_only?
 
+  # Every layer position of every manifest contributes its blob size, so a
+  # blob repeated in one manifest or shared by several manifests counts each
+  # time; the config blob contributes nothing.
+  def refresh_total_size!
+    update_column(:total_size, manifests.joins(layers: :blob).sum("blobs.size"))
+  end
+
   # ---------------------------------------------------------------------------
   # Authorization methods (Stage 2)
   # ---------------------------------------------------------------------------
