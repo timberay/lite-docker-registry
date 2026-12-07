@@ -146,6 +146,29 @@ class V2::BlobsControllerTest < ActionDispatch::IntegrationTest
     assert_equal false, @blob_store.exists?(@digest)
   end
 
+  # A HEAD or mount that refreshes the blob after the delete request first
+  # read the row must still count: the grace is judged on the current row.
+  test "DELETE keeps a blob refreshed after the request first read it" do
+    blob = Blob.find_by!(digest: @digest)
+    blob.update_columns(updated_at: 2.hours.ago)
+
+    original = Blob.instance_method(:referenced?)
+    Blob.define_method(:referenced?) do
+      Blob.where(id: id).update_all(updated_at: Time.current) # concurrent HEAD/mount
+      original.bind_call(self)
+    end
+    begin
+      delete "/v2/#{@repo_name}/blobs/#{@digest}", headers: basic_auth_for
+    ensure
+      Blob.define_method(:referenced?, original)
+    end
+
+    assert_response 409
+    assert_equal "DENIED", JSON.parse(response.body)["errors"][0]["code"]
+    assert Blob.exists?(id: blob.id), "row refreshed mid-request must survive"
+    assert_equal true, @blob_store.exists?(@digest), "file refreshed mid-request must survive"
+  end
+
   # ---------------------------------------------------------------------------
   # Stage 2: destroy authz
   # ---------------------------------------------------------------------------
