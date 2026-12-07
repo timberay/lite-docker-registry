@@ -1,6 +1,8 @@
 class PersonalAccessToken < ApplicationRecord
   RAW_PREFIX = "oprk_".freeze
   DISPLAY_PREFIX_LENGTH = 12
+  # last_used_at is written at most once per interval per token.
+  USAGE_REFRESH_INTERVAL = 5.minutes
 
   belongs_to :identity
 
@@ -51,6 +53,18 @@ class PersonalAccessToken < ApplicationRecord
     # can't abort the sweep mid-loop.
     where(id: disallowed_ids).update_all(revoked_at: Time.current, updated_at: Time.current)
     where(id: disallowed_ids).to_a
+  end
+
+  # Stamps last_used_at when it is null or USAGE_REFRESH_INTERVAL or older.
+  # The in-memory check skips the write for a fresh token; the conditional
+  # UPDATE keeps concurrent requests from writing the same interval twice.
+  def touch_last_used!(now = Time.current)
+    cutoff = now - USAGE_REFRESH_INTERVAL
+    return unless last_used_at.nil? || last_used_at <= cutoff
+
+    self.class.where(id: id)
+      .where("last_used_at IS NULL OR last_used_at <= ?", cutoff)
+      .update_all(last_used_at: now)
   end
 
   def revoke!

@@ -61,7 +61,7 @@ class V2::BaseController < ActionController::API
 
     @current_user = result.user
     @current_pat  = result.pat
-    result.pat.update_column(:last_used_at, Time.current)
+    result.pat.touch_last_used!
   end
 
   def render_v2_challenge
