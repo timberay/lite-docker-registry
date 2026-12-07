@@ -100,17 +100,13 @@ class V2::ManifestsController < V2::BaseController
   # A manifest PUT can be the first write to a repository when docker has already
   # pushed or mounted every referenced blob (so no blob-upload POST created the
   # repo first). If the repository does not exist, the authenticated pusher
-  # becomes its owner; if it exists, write access is enforced. The SQLite
-  # unique-constraint race is handled exactly as the blob-upload path does: the
-  # losing racer reloads and re-runs the same write authz (no bypass).
+  # becomes its owner; if it exists, write access is enforced. The first-write
+  # race is handled exactly as the blob-upload path does: the losing racer gets
+  # the winner's row from Repository.find_or_create_by_name! and re-runs the
+  # same write authz (no bypass).
   def ensure_writable_repository!
     identity_id = current_user.primary_identity_id
-    @repository = Repository.find_or_create_by!(name: repo_name) do |r|
-      r.owner_identity_id = identity_id
-    end
-    authorize_for!(:write) unless @repository.owner_identity_id == identity_id
-  rescue ActiveRecord::RecordNotUnique
-    @repository = Repository.find_by!(name: repo_name)
+    @repository = Repository.find_or_create_by_name!(repo_name, owner_identity_id: identity_id)
     authorize_for!(:write) unless @repository.owner_identity_id == identity_id
   end
 

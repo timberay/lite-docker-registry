@@ -72,20 +72,14 @@ class V2::BlobUploadsController < V2::BaseController
   # First-pusher-owner pattern (tech design D2).
   # If the repository does not exist, the authenticated user becomes owner.
   # If it exists, write permission is checked.
-  # Handles the SQLite unique-constraint race: the losing racer hits
-  # RecordNotUnique, reloads the now-existing repo, and must run the SAME write
-  # authz as the happy path — otherwise the loser could start an upload on a
-  # repository they have no write access to.
+  # A request that loses the first-write race gets the winner's row from
+  # Repository.find_or_create_by_name! and runs the SAME write authz as the
+  # happy path — otherwise the loser could start an upload on a repository
+  # they have no write access to.
   def ensure_repository!
     identity_id = current_user.primary_identity_id
-    @repository = Repository.find_or_create_by!(name: repo_name) do |r|
-      r.owner_identity_id = identity_id
-    end
+    @repository = Repository.find_or_create_by_name!(repo_name, owner_identity_id: identity_id)
     # Existing repo: verify write access
-    authorize_for!(:write) unless @repository.owner_identity_id == identity_id
-  rescue ActiveRecord::RecordNotUnique
-    # Race-loss path: reload and re-check write authz (no bypass).
-    @repository = Repository.find_by!(name: repo_name)
     authorize_for!(:write) unless @repository.owner_identity_id == identity_id
   end
 

@@ -1,6 +1,8 @@
 require "test_helper"
 
 class V2::BlobUploadsControllerTest < ActionDispatch::IntegrationTest
+  include RepositoryRaceHelpers
+
   setup do
     @storage_dir = Dir.mktmpdir
     Rails.configuration.storage_path = @storage_dir
@@ -281,19 +283,84 @@ class V2::BlobUploadsControllerTest < ActionDispatch::IntegrationTest
       owner_identity: identities(:tonny_google)
     )
 
-    # Simulate losing the create race: find_or_create_by! raises RecordNotUnique
-    # even though the repo already exists and is owned by someone else.
-    Repository.define_singleton_method(:find_or_create_by!) do |*, &_blk|
-      raise ActiveRecord::RecordNotUnique, "race"
-    end
-    begin
-      post "/v2/#{repo.name}/blobs/uploads",
-           headers: basic_auth_for(pat_raw: CAROL_CLI_RAW, email: "carol@timberay.com")
-    ensure
-      Repository.singleton_class.send(:remove_method, :find_or_create_by!)
+    # Simulate losing the create race: the lookup misses and the insert hits
+    # the unique index even though the repo already exists and is owned by
+    # someone else.
+    miss_first_find_by do
+      raise_on_create(ActiveRecord::RecordNotUnique.new("race")) do
+        post "/v2/#{repo.name}/blobs/uploads",
+             headers: basic_auth_for(pat_raw: CAROL_CLI_RAW, email: "carol@timberay.com")
+      end
     end
 
     assert_response 403
     assert_equal "DENIED", JSON.parse(response.body)["errors"][0]["code"]
+  end
+
+  # write-path.R2b — first-write race on the blob-upload start entry point.
+  # docker pushes layers in parallel, so the same pusher commonly races itself
+  # on a brand-new repository.
+  test "create succeeds for the same pusher after losing the first-write race on model uniqueness" do
+    name = "race-#{SecureRandom.hex(4)}"
+    Repository.create!(name: name, owner_identity: identities(:tonny_google))
+
+    miss_first_find_by { post "/v2/#{name}/blobs/uploads", headers: basic_auth_for }
+
+    assert_response 202
+    assert_equal 1, Repository.where(name: name).count
+    assert_equal identities(:tonny_google).id, Repository.find_by!(name: name).owner_identity_id
+  end
+
+  test "create succeeds for the same pusher after losing the first-write race on the unique index" do
+    name = "race-#{SecureRandom.hex(4)}"
+    Repository.create!(name: name, owner_identity: identities(:tonny_google))
+
+    miss_first_find_by do
+      raise_on_create(ActiveRecord::RecordNotUnique.new("race")) do
+        post "/v2/#{name}/blobs/uploads", headers: basic_auth_for
+      end
+    end
+
+    assert_response 202
+    assert_equal 1, Repository.where(name: name).count
+  end
+
+  test "create lets a writer member through after the race and keeps the winner as owner" do
+    name = "race-#{SecureRandom.hex(4)}"
+    winner = Repository.create!(name: name, owner_identity: identities(:carol_google))
+    RepositoryMember.create!(repository: winner, identity: identities(:tonny_google), role: "writer")
+
+    miss_first_find_by { post "/v2/#{name}/blobs/uploads", headers: basic_auth_for }
+
+    assert_response 202
+    assert_equal identities(:carol_google).id, winner.reload.owner_identity_id
+  end
+
+  test "create denies a non-member who loses the race on model uniqueness and keeps the owner" do
+    name = "race-#{SecureRandom.hex(4)}"
+    winner = Repository.create!(name: name, owner_identity: identities(:tonny_google))
+
+    miss_first_find_by do
+      post "/v2/#{name}/blobs/uploads",
+           headers: basic_auth_for(pat_raw: CAROL_CLI_RAW, email: "carol@timberay.com")
+    end
+
+    assert_response 403
+    assert_equal "DENIED", JSON.parse(response.body)["errors"][0]["code"]
+    assert_equal identities(:tonny_google).id, winner.reload.owner_identity_id
+  end
+
+  test "create propagates a repository validation failure that is not only name :taken" do
+    name = "race-#{SecureRandom.hex(4)}"
+    record = Repository.new(name: name)
+    record.errors.add(:name, :taken)
+    record.errors.add(:owner_identity, :blank)
+
+    raise_on_create(ActiveRecord::RecordInvalid.new(record)) do
+      post "/v2/#{name}/blobs/uploads", headers: basic_auth_for
+    end
+
+    assert_response 422
+    assert_not Repository.exists?(name: name)
   end
 end

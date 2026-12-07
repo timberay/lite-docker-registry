@@ -15,14 +15,22 @@ module RepositoryRaceHelpers
       missed = true
       nil
     end
-    yield
+    result = yield
+    assert missed, "Repository.find_by was never called: the race seam was not reached"
+    result
   ensure
     Repository.singleton_class.send(:remove_method, :find_by)
   end
 
   def raise_on_create(error)
-    Repository.define_singleton_method(:create!) { |*, **| raise error }
-    yield
+    called = false
+    Repository.define_singleton_method(:create!) do |*, **|
+      called = true
+      raise error
+    end
+    result = yield
+    assert called, "Repository.create! was never called: the race seam was not reached"
+    result
   ensure
     Repository.singleton_class.send(:remove_method, :create!)
   end
