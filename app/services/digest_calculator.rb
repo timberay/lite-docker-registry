@@ -1,6 +1,9 @@
 class DigestCalculator
   CHUNK_SIZE = 64 * 1024 # 64KB
 
+  # The only digest form #compute produces: lowercase hex SHA-256.
+  CANONICAL_FORMAT = /\Asha256:[0-9a-f]{64}\z/
+
   def self.compute(io_or_string)
     sha = Digest::SHA256.new
 

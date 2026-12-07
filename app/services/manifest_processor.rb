@@ -1,9 +1,26 @@
 class ManifestProcessor
+  # The one place that classifies a manifest reference. A reference with a
+  # colon is a digest candidate and must be the canonical form the calculator
+  # produces; anything else with a colon (other algorithms, uppercase hex,
+  # "foo:bar") is refused instead of being treated as a tag. A colon-free
+  # reference is a tag; nil (a service call without a reference) is neither.
+  def self.digest_reference?(reference)
+    return false unless reference.to_s.include?(":")
+    raise Registry::DigestInvalid, "digest '#{reference}' is malformed" unless DigestCalculator::CANONICAL_FORMAT.match?(reference)
+
+    true
+  end
+
   def initialize(blob_store = BlobStore.new)
     @blob_store = blob_store
   end
 
   def call(repo_name, reference, content_type, payload, actor:, owner_identity: nil)
+    # Checked before anything is written: a digest reference must name the
+    # exact bytes being stored.
+    digest_reference = self.class.digest_reference?(reference)
+    DigestCalculator.verify!(payload, reference) if digest_reference
+
     parsed = parse_manifest!(payload)
     validate_schema!(parsed)
 
@@ -23,7 +40,7 @@ class ManifestProcessor
     repository = Repository.find_or_create_by_name!(repo_name, owner_identity_id: owner_identity&.id)
     digest = DigestCalculator.compute(payload)
 
-    tag_name = reference if reference.present? && !reference.start_with?("sha256:")
+    tag_name = reference if reference.present? && !digest_reference
 
     # Decision 1-A + OV-1: enforce tag protection at the ENTRY of the service,
     # inside a row-lock on the repository, BEFORE any manifest.save! or blob
