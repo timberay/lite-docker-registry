@@ -57,7 +57,8 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
   + shared upload storage. Confirm **single-node** for launch, or scope the migration separately.
 - [ ] **D3 — Anonymous (public) pull on/off.** `REGISTRY_ANONYMOUS_PULL` defaults to **`"true"` = world-readable**
   (`config/initializers/registry.rb:4`). Decide PUBLIC (leave true, but complete the write-amplification + GET-throttle
-  tasks) or PRIVATE (`false`).
+  tasks) or PRIVATE (`false`). Either way `GET /v2/` answers 401 without credentials (ADR-0004, 2026-12-08), so an
+  anonymous `docker pull` from Docker with the legacy image store needs `docker login`; anonymous HTTP reads stay open when true.
 - [ ] **D4 — Error/exception sink + log retention.** Pick Sentry (recommended) / Honeybadger / Rollbar / lograge-only.
   Today 500s are invisible (STDOUT info only, no reporter). Decide the sink, the env var name (e.g. `SENTRY_DSN`), and
   where the DSN lives.
@@ -537,6 +538,9 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
   - **Depends on:** —
 
 - [ ] **H5. CODE: Reap stale `blob_uploads` DB rows together with the tmp upload bytes (orphan row leak)**
+  - **Progress (2026-12-08):** ✅ code + tests merged (PR #73): a session idle for 24 hours (`BlobStore::UPLOAD_TTL`; last
+    chunk's `data` mtime, else `startedat`) loses its directory and row together, and a fresh session keeps both. The threshold
+    is now 24 hours, not 1 hour. Open: the production check below.
   - **Type:** code
   - **Files:** `app/services/blob_store.rb:90-108`, `app/jobs/cleanup_orphaned_blobs_job.rb`, `app/models/blob_upload.rb`, `test/jobs/cleanup_orphaned_blobs_job_test.rb:177-198`
   - **Why:** An upload is two-sided: `handle_start_upload` (`blob_uploads_controller.rb:96-99`) creates BOTH a `blob_uploads` DB row
@@ -553,10 +557,13 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
     4. Preserve crash-safety (existing rescue of `ArgumentError`/`TypeError` on corrupt `startedat`).
   - **Acceptance:** new test passes (stale upload → both row + dir removed); fresh (<1h) keeps both (negative test) ·
     `bin/rails test test/jobs/cleanup_orphaned_blobs_job_test.rb` green · prod:
-    `kamal app exec 'bin/rails runner "p BlobUpload.where(\"created_at < ?\", 1.hour.ago).count"'` trends to 0 after the job runs.
+    `kamal app exec 'bin/rails runner "p BlobUpload.where(\"created_at < ?\", 24.hours.ago).count"'` trends to 0 after the job runs
+    (a session still receiving chunks can stay longer).
   - **Depends on:** —
 
-- [ ] **H6. CODE: Stop per-anonymous-pull DB write amplification (3 SQLite writes per pull)**
+- [x] **H6. CODE: Stop per-anonymous-pull DB write amplification (3 SQLite writes per pull)**
+  - **Done (2026-12-08, PR #80):** ✅ `pull_count` + `last_pulled_at` in one UPDATE · ✅ `PullEvent` only for authenticated GETs
+    · ✅ HEAD records nothing · ✅ tests in `manifests_controller_test.rb` and `anonymous_pull_regression_test.rb` green (`bin/ci`).
   - **Type:** code
   - **Files:** `app/controllers/v2/manifests_controller.rb:120-133`, `test/controllers/v2/manifests_controller_test.rb`
   - **Why:** `record_pull_event` (`manifests_controller.rb:120-133`) runs THREE writes on the single-writer primary for every
@@ -576,6 +583,8 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
   - **Depends on:** D3
 
 - [ ] **H7. Configure Docker json-file log driver with size+count rotation in Kamal**
+  - **Progress (2026-12-08):** ✅ the Docker Compose path sets `json-file` `100m` x `5` on both services (PR #71). Open:
+    the Kamal `logging:` block and the `docker inspect` check below.
   - **Type:** config
   - **Files:** `config/deploy.yml`, `config/environments/production.rb:36-41`
   - **Why:** `production.rb:36-41` logs to STDOUT at info; Docker's default json-file driver grows UNBOUNDED on the box that shares
@@ -656,6 +665,9 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
   - **Depends on:** D5, D1
 
 - [ ] **H11. Set request/upload timeouts so large blob uploads are not killed mid-transfer**
+  - **Progress (2026-12-08):** ✅ the image sets Thruster `HTTP_READ_TIMEOUT=900` and `HTTP_WRITE_TIMEOUT=900` (`0f58936`;
+    Thruster 0.1.17 defaults to 30 s; `docs/INSTALL.md` → Transfer timeouts). Open: kamal-proxy `response_timeout` defaults to
+    30 s and `config/deploy.yml` has no `proxy:` block, so D1=A can still cut at 30 s; no end-to-end transfer has been measured.
   - **Type:** config
   - **Files:** `config/puma.rb`, `config/deploy.yml`
   - **Why:** No rack-timeout (verified absent in Gemfile/Gemfile.lock) and `config/puma.rb` sets no `worker_timeout`/`first_data_timeout`.
@@ -670,13 +682,15 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
   - **Depends on:** D1
 
 - [ ] **H12. Fix RAILS_MAX_THREADS vs Puma threads connection-pool mismatch (ConnectionTimeoutError under load)**
+  - **Progress (2026-12-08):** ✅ `config/puma.rb` and `config/database.yml` both read `RAILS_MAX_THREADS` (fallback 16);
+    `PUMA_THREADS` is no longer read (PR #71). Open: the `deploy.yml` value and the production checks below.
   - **Type:** config
   - **Files:** `config/database.yml:9`, `config/puma.rb:8`, `config/deploy.yml` env.clear
   - **Why:** `database.yml:9` `max_connections: ENV.fetch("RAILS_MAX_THREADS"){5}` but `puma.rb:8` threads default to 16
     (`PUMA_THREADS`→`RAILS_MAX_THREADS`→16). Puma runs 16 threads/worker but the SQLite pool defaults to 5; the in-Puma SolidQueue
     supervisor also draws from the same pool. Under concurrent pulls/pushes Rails raises `ActiveRecord::ConnectionTimeoutError` → random 500s.
   - **Steps:**
-    1. Set `RAILS_MAX_THREADS` (or `PUMA_THREADS`) in `deploy.yml` env.clear so the pool >= per-worker thread count + queue headroom.
+    1. Set `RAILS_MAX_THREADS` in `deploy.yml` env.clear so the pool >= per-worker thread count + queue headroom.
        Since `database.yml` reads `RAILS_MAX_THREADS` for `max_connections` and `puma.rb` reads it for thread count, set one value, e.g. `RAILS_MAX_THREADS: 16`.
     2. Account for the in-Puma SolidQueue supervisor sharing the pool — bump a few above the thread count if you observe timeouts.
   - **Acceptance:** `kamal app exec 'bin/rails runner "puts [ENV[\"RAILS_MAX_THREADS\"], ActiveRecord::Base.connection_pool.size].inspect"'`
@@ -698,7 +712,10 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
   - **Acceptance:** `PRAGMA journal_mode` returns `wal` for the primary (and the other 3) · a documented busy_timeout decision · `.backup` snapshot passes `PRAGMA integrity_check`.
   - **Depends on:** B18
 
-- [ ] **H14. CODE: Reduce `last_used_at` write-per-request amplification on authenticated /v2**
+- [x] **H14. CODE: Reduce `last_used_at` write-per-request amplification on authenticated /v2**
+  - **Done (2026-12-08, PR #80):** ✅ `last_used_at` is written only when empty or 5 minutes old
+    (`PersonalAccessToken::USAGE_REFRESH_INTERVAL`) · ✅ at most one write per request with Rack::Attack enabled (PR #77) ·
+    ✅ `base_controller_test.rb` green (`bin/ci`).
   - **Type:** code
   - **Files:** `app/controllers/v2/base_controller.rb:55`, `test/controllers/v2/base_controller_test.rb`
   - **Why:** `base_controller.rb:55` does `result.pat.update_column(:last_used_at, Time.current)` on EVERY authenticated /v2 request —
@@ -719,7 +736,7 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
     1. Per **D3**: add `REGISTRY_ANONYMOUS_PULL: false` (private) or `REGISTRY_ANONYMOUS_PULL: true` (public intent explicit) to `deploy.yml` env.clear.
     2. If public, complete H6 (write amplification) and decide H18 (GET throttle).
   - **Acceptance:** `kamal app exec 'bin/rails runner "puts Rails.configuration.x.registry.anonymous_pull_enabled"'` prints the intended boolean ·
-    false → `curl -si https://<REGISTRY_DNS_NAME>/v2/<repo>/tags/list` returns 401 + `WWW-Authenticate: Basic`; valid `-u <email>:<PAT>` → 200 · true → same unauthenticated curl returns 200.
+    false → `curl -si https://<REGISTRY_DNS_NAME>/v2/<repo>/tags/list` returns 401 + `WWW-Authenticate: Basic`; valid `-u <email>:<PAT>` → 200 · true → same unauthenticated curl returns 200 (`GET /v2/` itself answers 401 either way, ADR-0004).
   - **Depends on:** D3
 
 - [ ] **H16. CODE: Boot-time validation of `REGISTRY_ADMIN_EMAIL` in production**
@@ -748,7 +765,8 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
     2. Confirm Rack::Attack is inserted: `RAILS_ENV=production SECRET_KEY_BASE_DUMMY=1 bin/rails middleware | grep -i Rack::Attack`.
     3. Add `test/integration/rack_attack_production_active_test.rb` that does NOT force enabled/store and asserts the middleware is present in `Rails.application.middleware`.
   - **Acceptance:** middleware list includes `Rack::Attack` · the new test passes and fails if Rack::Attack is removed ·
-    live: 31 POST `/v2/<name>/blobs/uploads` from one IP → the 31st returns 429 with `Retry-After: 60` · `Rack::Attack.cache.store.class` is non-nil and the intended store.
+    live: (`REGISTRY_V2_WRITE_LIMIT`+1) POST `/v2/<name>/blobs/uploads` without valid credentials from one address (default 601)
+    → the last returns 429 with `Retry-After: 60` · `Rack::Attack.cache.store.class` is non-nil and the intended store.
   - **Depends on:** —
 
 - [ ] **H18. DECISION (+ optional CODE): Whether GET /v2 endpoints need throttling**
@@ -851,12 +869,12 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
   - **Steps:**
     1. D1=A: uncomment the `proxy:` block; kamal-proxy healthchecks `/up` during deploy and rolls back on failure. Confirm `proxy.healthcheck.path` is `/up`.
     2. Add an EXTERNAL uptime monitor (UptimeRobot/BetterStack/Healthchecks.io) on `https://<REGISTRY_DNS_NAME>/up` at 1-2 min with email/Slack alert.
-    3. Add a deeper liveness check: a cron/dead-man's-switch hitting `GET /v2/` (expects 200 + `Docker-Distribution-API-Version`) so V2 breakage is detected.
+    3. Add a deeper liveness check: a cron/dead-man's-switch hitting `GET /v2/` (expects 401 + `Docker-Distribution-API-Version`; the ping always challenges, ADR-0004) so V2 breakage is detected.
     4. Do NOT overload `/up` with blob-FS/queue checks (would make a full volume fail deploys); surface those via H3 + B17.
     5. Document the monitor URL + alert channel here.
   - **Acceptance:** `curl -sf https://<REGISTRY_DNS_NAME>/up` → 200; stopping the container makes the external monitor alert within
     its interval · D1=A: an intentionally broken boot is rolled back by the /up healthcheck (visible in `kamal deploy` output) ·
-    `curl -s https://<REGISTRY_DNS_NAME>/v2/` → 200 + `Docker-Distribution-API-Version: registry/2.0`.
+    `curl -s https://<REGISTRY_DNS_NAME>/v2/` → 401 + `Docker-Distribution-API-Version: registry/2.0`.
   - **Depends on:** D1
 
 - [ ] **H25. SolidQueue FAILED-job buildup alerting (distinct from "supervisor not running")**
@@ -967,7 +985,8 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
   - **Type:** ops. **Files:** `config/initializers/rack_attack.rb`, `config/environments/production.rb:50`.
   - **Steps:** `kamal app exec "bin/rails runner 'pp Rails.application.middleware.map(&:name).grep(/Attack/)'"` → `["Rack::Attack"]`;
     `kamal app exec "bin/rails runner 'pp Rack::Attack.cache.store.class'"` → `SolidCache::Store` (or chosen store, non-nil);
-    live 11th POST `/auth/...` and 31st non-GET `/v2` within a minute → 429 + `Retry-After: 60`. **Depends on:** H17, first successful deploy.
+    live 11th POST `/auth/...` and, without valid credentials, the (`REGISTRY_V2_WRITE_LIMIT`+1)th non-GET `/v2` (default 601st) from one
+    address within a minute → 429 + `Retry-After: 60`. **Depends on:** H17, first successful deploy.
 
 - [ ] **M3. Verify `STORAGE_PATH` default resolves inside the mounted volume; do not override unless relocating.**
   - **Type:** config. **Files:** `config/application.rb:48`, `config/deploy.yml`, `Dockerfile:15`.
@@ -1084,9 +1103,9 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
 | Google OAuth (`google_oauth` in `credentials.yml.enc`) | encrypted credentials | Sign in with Google → user + PAT identity | All logins fail; cannot mint PATs → no authenticated push |
 | `REGISTRY_ADMIN_EMAIL` | `deploy.yml` env.clear | Owner identity for first push to a NEW repo | First push 500s with `RecordNotFound` (B13/B14) |
 | `REGISTRY_HOST` | `deploy.yml` env.clear | `host[:port]` rendered in every `/help` docker command | `/help` shows `localhost:3000`; every copy-paste command wrong (B6/H29) |
-| `REGISTRY_ANONYMOUS_PULL` | `deploy.yml` env.clear | Toggles unauthenticated read | Defaults `true` → all repos world-readable + 3 DB writes/pull (D3/H15) |
+| `REGISTRY_ANONYMOUS_PULL` | `deploy.yml` env.clear | Toggles unauthenticated read (not `GET /v2/`, ADR-0004) | Defaults `true` → all repos world-readable via HTTP; one DB UPDATE per anonymous manifest pull (D3/H15) |
 | `SOLID_QUEUE_IN_PUMA` | already `true` in `deploy.yml:46` | Runs recurring GC/retention/prune in Puma | If unset on single node, GC jobs never run → volume fills (B17) |
-| `RAILS_MAX_THREADS` (or `PUMA_THREADS`) | `deploy.yml` env.clear | Puma thread count AND SQLite pool `max_connections` | Pool (default 5) < threads (16) → `ConnectionTimeoutError` 500s (H12) |
+| `RAILS_MAX_THREADS` | `deploy.yml` env.clear | Puma thread count AND SQLite pool `max_connections` (`PUMA_THREADS` is no longer read) | Unset → both 16; a value set only in `PUMA_THREADS` is ignored (H12) |
 | `MAX_REQUEST_BODY` | `deploy.yml` env.clear | Pins Thruster body cap to 0 (unlimited) | Default already 0 in 0.1.17; pin guards a future regression 413ing GB layers (H10) |
 | `SENTRY_DSN` (if D4=Sentry) | `deploy.yml` `env.secret` + `.kamal/secrets` | Exception reporting | 500s invisible (no sink) (H8) |
 | `STORAGE_PATH` | optional; default `/rails/storage/registry` on the Kamal volume | Blob storage root | Default correct; setting it OUTSIDE `/rails/storage` loses blobs on redeploy (M3) |
@@ -1168,11 +1187,13 @@ Run against the REAL host; check each off in this file.
 5. **Large push (>1GB layer).** Exercises `MAX_REQUEST_BODY=0` + upload timeouts → 201/202, no 413/408.
 6. **Pull on a clean Docker.** `docker rmi …; docker pull <REGISTRY_DNS_NAME>/smoke/alpine:1` → succeeds; digest matches.
 7. **Web UI.** Pushed repo/tag appears at root + tag-history page; `TagEvent` actor = admin email.
-8. **Anonymous-pull matches D3.** OFF → `docker logout` then pull → 401; ON → anonymous pull → 200 and a `PullEvent` row only for authenticated pulls (per H6).
+8. **Anonymous-pull matches D3.** OFF → `docker logout` then pull → 401; ON → anonymous `curl` of a manifest → 200 with no `PullEvent`
+   row, an authenticated pull → one `PullEvent` (per H6). Docker with the legacy image store needs `docker login` to pull either way (ADR-0004).
 9. **Protocol conformance (M12).** `curl -sI` of a manifest returns the correct `vnd.docker.distribution.manifest.v2+json` media type + `Docker-Content-Digest`; upload POST returns 202 with a `Location`. Optionally `skopeo copy`/`crane pull`.
 10. **Error sink (H8).** `kamal app exec "bin/rails runner 'Sentry.capture_message(\"smoke\")'"` → event lands in Sentry; the raw `oprk_`/`Authorization` value never appears (H9).
 11. **Logs & rotation.** `kamal app logs | head` shows single-line JSON; `docker inspect <container> --format '{{json .HostConfig.LogConfig}}'` shows `max-size`/`max-file`.
 12. **Recurring jobs (B17).** `SolidQueue::RecurringTask.count == 4`; Supervisor heartbeat < 1 min; a manual `CleanupOrphanedBlobsJob.perform_now` reaches `finished_at`.
 13. **Persistence (H2).** Push a tag, `kamal deploy`, `docker pull` the same tag → succeeds (blobs survived the redeploy).
-14. **Throttling (M2).** 31st non-GET `/v2` from one IP within a minute → 429 + `Retry-After: 60`.
+14. **Throttling (M2).** Without valid credentials, the (`REGISTRY_V2_WRITE_LIMIT`+1)th non-GET `/v2` (default 601st) from one address
+    within a minute → 429 + `Retry-After: 60`; a second valid token from the same address still has its own budget.
 15. **Backup + restore drill (B18).** A backup run produces a restorable off-host artifact; the restore drill (fresh volume + separately-stored master.key) serves `docker pull` AND decrypts OAuth.
