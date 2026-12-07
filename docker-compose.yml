@@ -1,4 +1,4 @@
-# Open Repo — single-host Docker Compose distribution.
+# Lite Docker Registry — single-host Docker Compose distribution.
 #
 # Quick start:   ./install.sh          (validates config, builds, boots, smoke-tests)
 # Manual:        docker compose up -d --build
@@ -7,23 +7,23 @@
 # Caddy terminates TLS (auto-HTTPS via Let's Encrypt) and fronts the Rails app,
 # which listens on plain HTTP :80 inside the compose network. All durable state
 # (4 SQLite DBs + Active Storage + content-addressed blobs) lives on the
-# `open_repo_storage` volume — back it up off-host (see docs/INSTALL.md).
+# `lite_docker_registry_storage` volume — back it up off-host (see docs/INSTALL.md).
 
-name: open-repo
+name: lite-docker-registry
 
 services:
   app:
     build:
       context: .
     # To run a pre-built image instead of building locally, comment out `build:`
-    # above and set, e.g.:  image: ghcr.io/<org>/open_repo:<tag>
+    # above and set, e.g.:  image: ghcr.io/<org>/lite_docker_registry:<tag>
     restart: unless-stopped
     env_file: .env
     environment:
       # Run the Solid Queue supervisor inside Puma (single-node default).
       SOLID_QUEUE_IN_PUMA: "true"
     volumes:
-      - open_repo_storage:/rails/storage
+      - lite_docker_registry_storage:/rails/storage
     expose:
       - "80"
     healthcheck:
@@ -52,6 +52,6 @@ services:
       - caddy_config:/config
 
 volumes:
-  open_repo_storage:
+  lite_docker_registry_storage:
   caddy_data:
   caddy_config:

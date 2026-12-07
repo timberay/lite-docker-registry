@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Open Repo — single-host installer (Docker Compose + Caddy auto-HTTPS).
+# Lite Docker Registry — single-host installer (Docker Compose + Caddy auto-HTTPS).
 #
 # Idempotent: safe to re-run. It validates prerequisites and configuration,
 # builds the image, boots the stack, and smoke-tests the running app. It does
@@ -138,7 +138,7 @@ esac
 # ── 8. next steps ────────────────────────────────────────────────────────────
 cat <<EOF
 
-${c_grn}${c_bld}✓ Open Repo is up.${c_off}  Web UI / API:  ${c_bld}https://${registry_host}${c_off}
+${c_grn}${c_bld}✓ Lite Docker Registry is up.${c_off}  Web UI / API:  ${c_bld}https://${registry_host}${c_off}
 
 ${c_bld}Before the first docker push — do these in order:${c_off}
   1. DNS: point ${registry_host} at this host (A/AAAA). Caddy needs 80 + 443
