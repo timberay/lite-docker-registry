@@ -2,6 +2,7 @@ require "test_helper"
 
 class V2::ManifestsControllerTest < ActionDispatch::IntegrationTest
   include RepositoryRaceHelpers
+  include ManifestDeleteHelpers
 
   def config_content
     @config_content ||= File.read(Rails.root.join("test/fixtures/configs/image_config.json"))
@@ -298,6 +299,48 @@ class V2::ManifestsControllerTest < ActionDispatch::IntegrationTest
     assert repo.tags.exists?(name: "v1"), "tag destroy must roll back"
     assert_equal 0, TagEvent.where(repository: repo, tag_name: "v1", action: "delete").count,
       "delete TagEvent must roll back"
+  end
+
+  # --- delete-auth.DA2: manifest delete and repository size ---
+
+  test "DELETE leaves the repository size equal to the remaining layers, down to the last manifest" do
+    a, b, c = store_layer(@blob_store, 100), store_layer(@blob_store, 20), store_layer(@blob_store, 3)
+    one = push_manifest(@blob_store, @repo_name, [ a, a, b ], tag: "one")
+    two = push_manifest(@blob_store, @repo_name, [ b, c ], tag: "two")
+    assert_equal 2 * 100 + 20 + 20 + 3, @repo.reload.total_size
+
+    delete "/v2/#{@repo_name}/manifests/#{one.digest}", headers: basic_auth_for
+
+    assert_response 202
+    assert_equal [ 0, 1, 1 ], [ a, b, c ].map { |layer| references_count(layer) }
+    assert_equal 20 + 3, @repo.reload.total_size
+
+    delete "/v2/#{@repo_name}/manifests/#{two.digest}", headers: basic_auth_for
+
+    assert_response 202
+    assert_equal [ 0, 0, 0 ], [ a, b, c ].map { |layer| references_count(layer) }
+    assert_equal 0, @repo.reload.total_size
+  end
+
+  test "DELETE rolls back counts, manifest, tags, audit rows and size when it fails, and a retry succeeds" do
+    a, b = store_layer(@blob_store, 100), store_layer(@blob_store, 20)
+    one = push_manifest(@blob_store, @repo_name, [ a, a, b ], tag: "one")
+    push_manifest(@blob_store, @repo_name, [ b ], tag: "two")
+    before = delete_state(@repo)
+
+    fail_after_size_refresh do
+      assert_raises(RuntimeError) { delete "/v2/#{@repo_name}/manifests/#{one.digest}", headers: basic_auth_for }
+    end
+
+    assert_equal before, delete_state(@repo)
+
+    delete "/v2/#{@repo_name}/manifests/#{one.digest}", headers: basic_auth_for
+
+    assert_response 202
+    assert_not Manifest.exists?(one.id)
+    assert_equal [ 0, 1 ], [ a, b ].map { |layer| references_count(layer) }
+    assert_equal 1, TagEvent.where(repository: @repo, tag_name: "one", action: "delete").count
+    assert_equal 20, @repo.reload.total_size
   end
 
   # Tag protection tests — protected_repo and its tag set up inline in each test
