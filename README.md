@@ -144,7 +144,7 @@ variables. TLS, OAuth, and admin-bootstrap details are in [docs/INSTALL.md](docs
 | `STORAGE_PATH` | `storage/registry` | Blob storage root directory |
 | `REGISTRY_HOST` | `localhost:3000` | Hostname shown in `docker pull` commands in the UI |
 | `SENDFILE_HEADER` | _(none)_ | `X-Accel-Redirect` (Nginx) or `X-Sendfile` (Apache) for zero-copy blob downloads |
-| `PUMA_THREADS` | `16` | Puma thread count (increase for concurrent pulls) |
+| `RAILS_MAX_THREADS` | `16` | Puma threads per worker and database connection pool (one shared value; increase for concurrent pulls). Replaces `PUMA_THREADS`, which is no longer read. |
 | `PUMA_WORKERS` | `2` | Puma worker count |
 | `RETENTION_ENABLED` | `false` | Master switch for retention policy |
 | `RETENTION_DAYS_WITHOUT_PULL` | `90` | Days without a pull before a manifest is eligible for expiration |

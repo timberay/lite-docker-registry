@@ -11,6 +11,13 @@
 
 name: lite-docker-registry
 
+# Rotate container logs so they cannot fill the disk that holds the SQLite DBs.
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "100m"
+    max-file: "5"
+
 services:
   app:
     build:
@@ -22,6 +29,8 @@ services:
     environment:
       # Run the Solid Queue supervisor inside Puma (single-node default).
       SOLID_QUEUE_IN_PUMA: "true"
+      # Puma threads per worker and the DB connection pool (one shared value).
+      RAILS_MAX_THREADS: ${RAILS_MAX_THREADS:-16}
     volumes:
       - lite_docker_registry_storage:/rails/storage
     expose:
@@ -34,10 +43,12 @@ services:
       retries: 12
       start_period: 90s
     # No host port is published — Caddy is the only public entrypoint.
+    logging: *default-logging
 
   caddy:
     image: caddy:2
     restart: unless-stopped
+    logging: *default-logging
     depends_on:
       app:
         condition: service_healthy

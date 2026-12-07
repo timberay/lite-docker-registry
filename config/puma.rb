@@ -4,8 +4,9 @@
 
 # Puma thread pool configuration.
 # For registry workloads (blob uploads/downloads), higher thread counts
-# help handle concurrent push/pull operations.
-threads_count = ENV.fetch("PUMA_THREADS", ENV.fetch("RAILS_MAX_THREADS", 16)).to_i
+# help handle concurrent push/pull operations. RAILS_MAX_THREADS is the only
+# setting: config/database.yml sizes the connection pool from the same value.
+threads_count = ENV.fetch("RAILS_MAX_THREADS", 16).to_i
 threads threads_count, threads_count
 
 # Worker processes for production. Each worker runs in a separate process.
