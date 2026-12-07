@@ -11,7 +11,7 @@ class Repository < ApplicationRecord
 
   enum :tag_protection_policy,
        { none: "none", semver: "semver", all_except_latest: "all_except_latest", custom_regex: "custom_regex" },
-       default: :none, prefix: :protection
+       default: :none, prefix: :protection, validate: true
 
   validates :name, presence: true, uniqueness: true
   validates :tag_protection_pattern, presence: true, if: :protection_custom_regex?

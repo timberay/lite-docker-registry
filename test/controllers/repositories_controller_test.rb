@@ -194,6 +194,16 @@ class RepositoriesControllerTest < ActionDispatch::IntegrationTest
     assert_equal "semver", protection_repo.reload.tag_protection_policy
   end
 
+  # VAL-02: an out-of-list enum value must be a validation error, not a 500.
+  test "PATCH /repositories/:name rejects an unknown tag_protection_policy with 422" do
+    protection_repo = Repository.create!(name: "example", owner_identity: identities(:tonny_google))
+    post "/testing/sign_in", params: { user_id: users(:tonny).id }
+    patch "/repositories/#{protection_repo.name}",
+      params: { repository: { tag_protection_policy: "bogus" } }
+    assert_response :unprocessable_content
+    assert_equal "none", protection_repo.reload.tag_protection_policy
+  end
+
   test "PATCH /repositories/:name persists tag_protection_pattern when policy is custom_regex" do
     protection_repo = Repository.create!(name: "example", owner_identity: identities(:tonny_google))
     post "/testing/sign_in", params: { user_id: users(:tonny).id }
