@@ -46,7 +46,7 @@ time; `./install.sh --down` stops the stack but keeps your data volume.
 | `REGISTRY_ADMIN_EMAIL` | yes | Google account that owns auto-created repos / break-glass admin. See the ordering trap below. |
 | `RAILS_ASSUME_SSL` / `RAILS_FORCE_SSL` | yes (Caddy) | Keep both `true` behind Caddy. Both `false` only for plain-HTTP-no-proxy. |
 | `REGISTRY_ALLOWED_EMAIL_DOMAINS` | no | Comma-separated sign-up allowlist. Empty = any Google-verified email. |
-| `REGISTRY_ANONYMOUS_PULL` | no | `true` (default) allows `docker pull` without a token; `false` requires a PAT. |
+| `REGISTRY_ANONYMOUS_PULL` | no | `true` (default) allows reads (catalog, tags, manifests, blobs) without a token; `false` requires a PAT. `GET /v2/` always answers `401` without credentials, so Docker with the legacy image store must `docker login` even to pull. |
 
 `.env` is gitignored — it holds your master key; never commit it.
 
@@ -118,6 +118,20 @@ To change them, set the variables in `.env` (Compose) or under `env.clear` in
 path (Compose behind Caddy, Kamal behind kamal-proxy). Those front proxies apply
 their own limits, which these variables do not change.
 
+**Kamal:** kamal-proxy's `response_timeout` defaults to 30 seconds and
+`config/deploy.yml` has no `proxy:` block yet, so on that path a slow transfer can
+be cut at 30 seconds before Thruster's 900. Set `proxy.response_timeout` when you
+add the `proxy:` block (PRE_SERVER_REGISTRATION_TODO.md B9/H11).
+
+### Write rate limit
+
+V2 writes are limited to `REGISTRY_V2_WRITE_LIMIT` requests per minute (default
+`600`) per verified token; requests with missing or invalid credentials share
+one budget per client address. Keep the app behind the front proxy (Caddy in
+Compose, which is the only service that publishes ports). If Thruster is exposed
+directly, a client-set `X-Forwarded-For` becomes the client address, and a client
+that changes it on every request escapes the per-address budget.
+
 ### Data & backup
 
 All state is on the `lite-docker-registry_lite_docker_registry_storage` Docker volume
@@ -139,6 +153,17 @@ and `registry/blobs`. **There is no automatic off-host backup** — set one up
 git pull
 ./install.sh         # rebuilds the image; db:prepare runs on boot (idempotent)
 ```
+
+**Pulled anonymously with `docker pull` before?** `GET /v2/` now always answers
+`401` to a client without credentials ([ADR-0004](decisions/ADR-0004-challenge-registry-ping-for-docker-login.md)). Docker with the legacy
+(overlay2) image store stops an anonymous pull at `no basic auth credentials`, even
+with `REGISTRY_ANONYMOUS_PULL=true`: those users must `docker login` once per
+host. Anonymous HTTP reads (`curl`, the catalog and tag lists) keep working. Update
+any monitor that expects `GET /v2/` → `200` to expect `401`.
+
+**Rolling back below this release?** Once a manifest that lists the same layer
+twice is stored, the layer-index migration cannot be reverted; delete those
+manifests first.
 
 **Set `PUMA_THREADS` before?** It is no longer read; Puma ignores it and takes
 its thread count from `RAILS_MAX_THREADS` (default 16). Move the value to `RAILS_MAX_THREADS` (`.env` for Compose,
