@@ -253,7 +253,7 @@ class ManifestProcessorTest < ActiveSupport::TestCase
     r.update!(tag_protection_policy: "all_except_latest")
 
     assert_nothing_raised do
-      processor.call("test-repo", "sha256:dummy-ignored-anyway", "application/vnd.docker.distribution.manifest.v2+json", manifest_json, actor: "anonymous", owner_identity: identities(:tonny_google))
+      processor.call("test-repo", DigestCalculator.compute(manifest_json), "application/vnd.docker.distribution.manifest.v2+json", manifest_json, actor: "anonymous", owner_identity: identities(:tonny_google))
     end
   end
 
@@ -436,7 +436,64 @@ class ManifestProcessorTest < ActiveSupport::TestCase
     assert_not Repository.exists?(name: "race-svc")
   end
 
+  # --- Reference classification (write-path.R7) ---
+
+  test "digest_reference? treats a colon-free reference or nil as a tag" do
+    assert_equal false, ManifestProcessor.digest_reference?("v1.0.0")
+    assert_equal false, ManifestProcessor.digest_reference?(nil)
+  end
+
+  test "digest_reference? accepts only the canonical lowercase sha256 form" do
+    assert_equal true, ManifestProcessor.digest_reference?("sha256:#{"a" * 64}")
+  end
+
+  test "digest_reference? rejects any other colon reference as DigestInvalid" do
+    [
+      "sha512:#{"a" * 128}",
+      "sha256:#{"A" * 64}",
+      "sha256:#{"a" * 63}",
+      "foo:bar"
+    ].each do |reference|
+      assert_raises(Registry::DigestInvalid, reference) { ManifestProcessor.digest_reference?(reference) }
+    end
+  end
+
+  test "call stores a manifest under a matching digest reference without a tag" do
+    digest = DigestCalculator.compute(manifest_json)
+
+    result = call_with_reference("digest-repo", digest)
+
+    assert_equal digest, result.digest
+    assert_equal 0, Tag.count
+  end
+
+  test "call rejects a digest reference that does not match the payload before any write" do
+    wrong = "sha256:#{"0" * 64}"
+
+    assert_raises(Registry::DigestMismatch) { call_with_reference("mismatch-repo", wrong) }
+
+    assert_not Repository.exists?(name: "mismatch-repo")
+    assert_equal 0, Manifest.count
+    assert_equal 0, Tag.count
+    assert_equal 0, Layer.count
+    assert_equal 0, TagEvent.count
+  end
+
+  test "call rejects an unsupported or malformed digest reference without creating a tag or manifest" do
+    [ "sha512:#{"a" * 128}", "sha256:#{"A" * 64}", "foo:bar" ].each do |reference|
+      assert_raises(Registry::DigestInvalid, reference) { call_with_reference("bad-ref-repo", reference) }
+    end
+
+    assert_equal 0, Tag.count
+    assert_equal 0, Manifest.count
+  end
+
   private
+
+  def call_with_reference(repo_name, reference)
+    processor.call(repo_name, reference, "application/vnd.docker.distribution.manifest.v2+json", manifest_json,
+                   actor: "anonymous", owner_identity: identities(:tonny_google))
+  end
 
   def call_as_tonny(repo_name)
     processor.call(repo_name, "v1", "application/vnd.docker.distribution.manifest.v2+json", manifest_json,

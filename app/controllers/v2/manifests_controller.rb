@@ -126,8 +126,7 @@ class V2::ManifestsController < V2::BaseController
   end
 
   def find_manifest!(repository, reference)
-    if reference.include?(":")
-      validate_digest!(reference)
+    if ManifestProcessor.digest_reference?(reference)
       repository.manifests.find_by!(digest: reference)
     else
       tag = repository.tags.find_by!(name: reference)
@@ -141,7 +140,7 @@ class V2::ManifestsController < V2::BaseController
     manifest.increment!(:pull_count)
     manifest.update_column(:last_pulled_at, Time.current)
 
-    tag_name = params[:reference].start_with?("sha256:") ? nil : params[:reference]
+    tag_name = ManifestProcessor.digest_reference?(params[:reference]) ? nil : params[:reference]
     PullEvent.create!(
       manifest: manifest,
       repository: manifest.repository,

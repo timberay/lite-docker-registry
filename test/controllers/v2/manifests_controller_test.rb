@@ -513,7 +513,82 @@ class V2::ManifestsControllerTest < ActionDispatch::IntegrationTest
     assert_not Repository.exists?(name: name)
   end
 
+  # --- Reference classification (write-path.R7) ---
+
+  INVALID_REFERENCES = [
+    "sha512:#{"a" * 128}",
+    "sha256:#{"A" * 64}",
+    "foo:bar"
+  ].freeze
+
+  test "PUT by a matching digest reference stores the manifest without a tag" do
+    digest = DigestCalculator.compute(@manifest_payload)
+
+    put_manifest_ref(digest)
+
+    assert_response 201
+    assert_equal digest, response.headers["Docker-Content-Digest"]
+    assert_equal 0, @repo.tags.count
+  end
+
+  test "PUT by a digest reference that does not match the body returns 400 DIGEST_INVALID and stores nothing" do
+    put_manifest_ref("sha256:#{"0" * 64}")
+
+    assert_response 400
+    assert_equal "DIGEST_INVALID", JSON.parse(response.body)["errors"][0]["code"]
+    assert_equal 0, @repo.manifests.count
+    assert_equal 0, @repo.tags.count
+  end
+
+  test "PUT by an unsupported or malformed digest reference returns 400 DIGEST_INVALID and creates no tag" do
+    INVALID_REFERENCES.each do |reference|
+      put_manifest_ref(reference)
+
+      assert_response 400, reference
+      assert_equal "DIGEST_INVALID", JSON.parse(response.body)["errors"][0]["code"]
+    end
+    assert_equal 0, @repo.manifests.count
+    assert_equal 0, @repo.tags.count
+  end
+
+  test "GET, HEAD and DELETE by an unsupported or malformed digest reference return 400" do
+    put_manifest_ref("v1")
+
+    INVALID_REFERENCES.each do |reference|
+      get "/v2/#{@repo_name}/manifests/#{reference}", headers: basic_auth_for
+      assert_response 400, "GET #{reference}"
+      assert_equal "DIGEST_INVALID", JSON.parse(response.body)["errors"][0]["code"]
+
+      head "/v2/#{@repo_name}/manifests/#{reference}", headers: basic_auth_for
+      assert_response 400, "HEAD #{reference}"
+
+      delete "/v2/#{@repo_name}/manifests/#{reference}", headers: basic_auth_for
+      assert_response 400, "DELETE #{reference}"
+      assert_equal "DIGEST_INVALID", JSON.parse(response.body)["errors"][0]["code"]
+    end
+    assert_equal 1, @repo.manifests.count
+    assert_equal 0, PullEvent.count
+  end
+
+  test "authenticated pull history records the tag for a tag reference and none for a digest reference" do
+    put_manifest_ref("v1")
+    digest = response.headers["Docker-Content-Digest"]
+
+    get "/v2/#{@repo_name}/manifests/v1", headers: basic_auth_for
+    assert_response 200
+    get "/v2/#{@repo_name}/manifests/#{digest}", headers: basic_auth_for
+    assert_response 200
+
+    assert_equal [ "v1", nil ], PullEvent.order(:id).pluck(:tag_name)
+  end
+
   private
+
+  def put_manifest_ref(reference)
+    put "/v2/#{@repo_name}/manifests/#{reference}",
+        params: @manifest_payload,
+        headers: { "CONTENT_TYPE" => "application/vnd.docker.distribution.manifest.v2+json" }.merge(basic_auth_for)
+  end
 
   def put_manifest(name, auth)
     put "/v2/#{name}/manifests/v1",
