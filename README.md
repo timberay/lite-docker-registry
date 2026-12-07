@@ -1,4 +1,4 @@
-# Open Repo
+# Lite Docker Registry
 
 A self-hosted Docker Registry V2 server with a web management UI, built with Ruby on Rails 8. Designed for internal teams to store, manage, and serve build images used by Jenkins, Kubernetes, and CI/CD pipelines.
 
@@ -31,7 +31,7 @@ A self-hosted Docker Registry V2 server with a web management UI, built with Rub
 
 ## Overview
 
-Open Repo exposes two surfaces on top of the same storage backend:
+Lite Docker Registry exposes two surfaces on top of the same storage backend:
 
 - **Docker CLI surface** — a Docker Registry V2-compliant API for `docker push` / `docker pull`, with chunked uploads, cross-repo blob mount, HEAD manifest, and pagination.
 - **Web UI surface** — a Hotwire-powered management console to browse repositories, inspect manifests/layers/configs, edit metadata, enforce tag protection, and review audit logs.
@@ -91,7 +91,7 @@ ruby -v   # => ruby 3.4.8
 
 ## Installation
 
-Two ways to run Open Repo: **as a service** via Docker Compose (recommended for
+Two ways to run Lite Docker Registry: **as a service** via Docker Compose (recommended for
 deploying it) or **as a development checkout**.
 
 ### Run as a service (Docker Compose + Caddy)
@@ -160,7 +160,7 @@ variables. TLS, OAuth, and admin-bootstrap details are in [docs/INSTALL.md](docs
 
 ## Authentication
 
-open-repo has two authentication surfaces:
+Lite Docker Registry has two authentication surfaces:
 
 - **Web UI sign-in** — Google OAuth 2.
 - **Docker CLI push/pull** — Personal Access Tokens over HTTP Basic on the V2 API. Pull can be opened to anonymous traffic via a flag.
@@ -334,7 +334,7 @@ This registry accepts **single-platform V2 Schema 2** manifests in either Docker
 
 ### Global UI
 
-- Top bar: Open Repo logo, Help link, **dark mode toggle** (`theme_controller`, localStorage-backed, respects `prefers-color-scheme`, FOUC-prevented by an inline script in the layout).
+- Top bar: Lite Docker Registry logo, Help link, **dark mode toggle** (`theme_controller`, localStorage-backed, respects `prefers-color-scheme`, FOUC-prevented by an inline script in the layout).
 - Flash messages (alert / notice) rendered above content.
 - Health check endpoint: `GET /up` (Rails 8 built-in).
 

@@ -86,7 +86,7 @@ kamal deploy                 # Zero-downtime deployment
 kamal app logs               # View application logs
 ```
 
-The single-host distribution is `docker-compose.yml` + `install.sh` (Rails app + Caddy auto-HTTPS) — see [docs/INSTALL.md](../INSTALL.md). For a one-off image build, run `docker build -t open_repo .` and start it directly. Multi-server / zero-downtime deploys use Kamal (above).
+The single-host distribution is `docker-compose.yml` + `install.sh` (Rails app + Caddy auto-HTTPS) — see [docs/INSTALL.md](../INSTALL.md). For a one-off image build, run `docker build -t lite_docker_registry .` and start it directly. Multi-server / zero-downtime deploys use Kamal (above).
 
 ## Environment Configuration
 

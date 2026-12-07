@@ -1,4 +1,4 @@
-# Installing Open Repo (Docker Compose + Caddy)
+# Installing Lite Docker Registry (Docker Compose + Caddy)
 
 This is the single-host distribution: one Docker Compose stack — the Rails app
 plus a Caddy reverse proxy that terminates TLS with automatic HTTPS. Everything
@@ -25,7 +25,8 @@ For multi-server / zero-downtime deploys, use Kamal instead
 ## Quick start
 
 ```bash
-git clone <this-repo> open-repo && cd open-repo
+git clone https://github.com/timberay/lite-docker-registry.git
+cd lite-docker-registry
 cp .env.example .env          # the installer also does this if .env is absent
 $EDITOR .env                  # set REGISTRY_HOST and REGISTRY_ADMIN_EMAIL
 ./install.sh
@@ -93,7 +94,7 @@ docker compose logs -f caddy      # TLS / proxy logs
 
 ### Data & backup
 
-All state is on the `open-repo_open_repo_storage` Docker volume
+All state is on the `lite-docker-registry_lite_docker_registry_storage` Docker volume
 (`/rails/storage` in the container): `production*.sqlite3` ×4, Active Storage,
 and `registry/blobs`. **There is no automatic off-host backup** — set one up
 (it's blocker B18 in `PRE_SERVER_REGISTRATION_TODO.md`):
@@ -112,6 +113,25 @@ and `registry/blobs`. **There is no automatic off-host backup** — set one up
 git pull
 ./install.sh         # rebuilds the image; db:prepare runs on boot (idempotent)
 ```
+
+**Installed before the rename to `lite-docker-registry`?** The project was
+called `open-repo`, so its data sits on the `open-repo_open_repo_storage`
+volume. Copy it to the new volume once, before the first `./install.sh`:
+
+```bash
+git pull
+docker compose -p open-repo down      # stop the old stack; its volumes are kept
+docker compose up --no-start          # create the new, empty volumes
+docker run --rm \
+  -v open-repo_open_repo_storage:/from:ro \
+  -v lite-docker-registry_lite_docker_registry_storage:/to \
+  alpine cp -a /from/. /to/
+./install.sh
+```
+
+Caddy issues a fresh certificate, and every user signs in again once (the
+session cookie name changed). Personal access tokens (`oprk_…`) keep working.
+Remove the old volume only after the new stack checks out.
 
 ### Internal-only (no public DNS)
 
