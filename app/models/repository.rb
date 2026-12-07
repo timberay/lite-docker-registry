@@ -22,23 +22,26 @@ class Repository < ApplicationRecord
   # First write to a repository (blob-upload start, manifest PUT, or a direct
   # ManifestProcessor call): returns the repository named +name+, creating it
   # owned by +owner_identity_id+ when absent. Losing the creation race to a
-  # concurrent first write — on the model uniqueness check (:taken) or on the
-  # unique index — returns the winner's row with its owner intact; callers
-  # still run their own write authorization against it. Any other error
-  # propagates unchanged, and a unique-index conflict whose winner cannot be
-  # found raises RecordNotFound instead of succeeding.
+  # concurrent first write — on the model uniqueness check (:taken) of the
+  # record being created, or on the unique index — returns the winner's row
+  # with its owner intact; callers still run their own write authorization
+  # against it. Any other error (including a validation failure of a different
+  # record) propagates unchanged, and a unique-index conflict whose winner
+  # cannot be found raises RecordNotFound instead of succeeding.
   def self.find_or_create_by_name!(name, owner_identity_id:)
-    find_by(name: name) || create!(name: name, owner_identity_id: owner_identity_id)
+    creating = nil
+    find_by(name: name) ||
+      create!(name: name, owner_identity_id: owner_identity_id) { |repository| creating = repository }
   rescue ActiveRecord::RecordNotUnique
     find_by!(name: name)
   rescue ActiveRecord::RecordInvalid => e
-    raise unless name_taken_only?(e.record)
+    raise unless creating && e.record.equal?(creating) && name_taken_only?(creating)
 
     find_by!(name: name)
   end
 
   def self.name_taken_only?(record)
-    record.is_a?(Repository) && record.errors.any? &&
+    record.errors.any? &&
       record.errors.all? { |error| error.attribute == :name && error.type == :taken }
   end
   private_class_method :name_taken_only?

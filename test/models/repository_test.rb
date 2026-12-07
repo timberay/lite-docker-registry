@@ -371,6 +371,23 @@ class RepositoryTest < ActiveSupport::TestCase
     assert_not Repository.exists?(name: "first-write")
   end
 
+  test "find_or_create_by_name! propagates name :taken raised for a repository other than the one being created" do
+    Repository.create!(name: "first-write", owner_identity: identities(:tonny_google))
+    other = Repository.new(name: "first-write")
+    other.errors.add(:name, :taken)
+    error = ActiveRecord::RecordInvalid.new(other)
+
+    raised = miss_first_find_by do
+      raise_on_create(error) do
+        assert_raises(ActiveRecord::RecordInvalid) do
+          Repository.find_or_create_by_name!("first-write", owner_identity_id: identities(:carol_google).id)
+        end
+      end
+    end
+
+    assert_same error, raised
+  end
+
   test "find_or_create_by_name! propagates validation errors that are not only name :taken" do
     mixed = Repository.new(name: "first-write")
     mixed.errors.add(:name, :taken)

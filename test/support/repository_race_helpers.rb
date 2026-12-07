@@ -24,8 +24,11 @@ module RepositoryRaceHelpers
 
   def raise_on_create(error)
     called = false
-    Repository.define_singleton_method(:create!) do |*, **|
+    # Like the real create!, hand the block the instance being created before
+    # failing, so the code under test can tell its own record from others.
+    Repository.define_singleton_method(:create!) do |*, **, &block|
       called = true
+      block&.call(Repository.new)
       raise error
     end
     result = yield
