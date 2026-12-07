@@ -50,10 +50,7 @@ class V2::BlobUploadsController < V2::BaseController
 
     blob_store.finalize_upload(upload.uuid, digest)
 
-    Blob.create_or_find_by!(digest: digest) do |b|
-      b.size = blob_store.size(digest)
-      b.content_type = "application/octet-stream"
-    end
+    confirm_blob!(digest)
 
     upload.destroy!
 
@@ -125,10 +122,7 @@ class V2::BlobUploadsController < V2::BaseController
     blob_store.append_upload(uuid, request.body)
     blob_store.finalize_upload(uuid, digest)
 
-    Blob.create_or_find_by!(digest: digest) do |b|
-      b.size = blob_store.size(digest)
-      b.content_type = "application/octet-stream"
-    end
+    confirm_blob!(digest)
 
     response.headers["Docker-Content-Digest"] = digest
     response.headers["Location"] = "/v2/#{repo_name}/blobs/#{digest}"
@@ -158,6 +152,13 @@ class V2::BlobUploadsController < V2::BaseController
       head :created
     else
       handle_start_upload
+    end
+  end
+
+  def confirm_blob!(digest)
+    Blob.create_or_find_by!(digest: digest) do |b|
+      b.size = blob_store.size(digest)
+      b.content_type = "application/octet-stream"
     end
   end
 
