@@ -79,6 +79,60 @@ class RackAttackV2ThrottleTest < ActionDispatch::IntegrationTest
     refute_equal 429, response.status, "a different IP starts a fresh budget"
   end
 
+  test "the same token with differently cased emails shares one budget" do
+    ip = { "REMOTE_ADDR" => "198.51.100.50" }
+    lower = ip.merge(basic_auth_for(pat_raw: TONNY_CLI_RAW, email: "tonny@timberay.com"))
+    upper = ip.merge(basic_auth_for(pat_raw: TONNY_CLI_RAW, email: "TONNY@Timberay.COM"))
+
+    post "/v2/rack-v2-case-0/blobs/uploads", headers: lower
+    post "/v2/rack-v2-case-1/blobs/uploads", headers: upper
+    post "/v2/rack-v2-case-2/blobs/uploads", headers: lower
+    refute_equal 429, response.status, "three writes stay within the token budget"
+
+    post "/v2/rack-v2-case-final/blobs/uploads", headers: upper
+    assert_equal 429, response.status,
+      "an equivalent email for the same token must not open a second budget"
+  end
+
+  test "missing, mismatched and invalid credentials share the address budget" do
+    ip = { "REMOTE_ADDR" => "198.51.100.60" }
+    attempts = [
+      ip, # no Authorization header
+      ip.merge(basic_auth_for(pat_raw: TONNY_CLI_RAW, email: "admin@timberay.com")), # token/email mismatch
+      ip.merge(basic_auth_for(pat_raw: "oprk_bogus_one", email: "tonny@timberay.com")) # unknown token
+    ]
+    attempts.each_with_index do |headers, i|
+      post "/v2/rack-v2-bad-#{i}/blobs/uploads", headers: headers
+      assert_equal 401, response.status, "failed attempt #{i + 1} gets the normal challenge"
+      assert_equal %(Basic realm="Registry"), response.headers["WWW-Authenticate"]
+    end
+
+    post "/v2/rack-v2-bad-final/blobs/uploads",
+         headers: ip.merge(basic_auth_for(pat_raw: "oprk_bogus_two", email: "tonny@timberay.com"))
+    assert_equal 429, response.status, "a fourth failed attempt from the address is throttled"
+    assert_equal "60", response.headers["Retry-After"]
+    assert_equal "TOO_MANY_REQUESTS", JSON.parse(response.body).dig("errors", 0, "code")
+
+    post "/v2/rack-v2-bad-valid/blobs/uploads",
+         headers: ip.merge(basic_auth_for(pat_raw: TONNY_CLI_RAW, email: "tonny@timberay.com"))
+    refute_equal 429, response.status, "a verified token from the same address has its own budget"
+  end
+
+  test "a verified write looks the token up once and records its use once" do
+    headers = { "REMOTE_ADDR" => "198.51.100.70" }.merge(basic_auth_for)
+    statements = []
+    callback = ->(*, payload) { statements << payload[:sql] if payload[:sql].include?("personal_access_tokens") }
+
+    ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
+      post "/v2/rack-v2-usage/blobs/uploads", headers: headers
+    end
+
+    assert_equal 202, response.status
+    assert_equal 1, statements.count { |sql| sql.start_with?("SELECT") }, statements.inspect
+    assert_equal 1, statements.count { |sql| sql.start_with?("UPDATE") && sql.include?("last_used_at") },
+      statements.inspect
+  end
+
   test "GET /v2/_catalog is NOT throttled by the v2 write limiter (non-GET scope)" do
     headers = { "REMOTE_ADDR" => "198.51.100.21" }.merge(basic_auth_for)
 

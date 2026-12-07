@@ -13,13 +13,15 @@ class Rack::Attack
     end
   end
 
-  # Throttle V2 writes (everything but GET/HEAD). Key on the authenticated PAT
-  # so a shared NAT / CI egress IP does not collapse every pusher into one
-  # budget mid-push; unauthenticated writes fall back to the client IP.
+  # Throttle V2 writes (everything but GET/HEAD). Key on the PAT record that the
+  # full PatAuthenticator verified, so a shared NAT / CI egress IP does not
+  # collapse every pusher into one budget mid-push. Missing or failed
+  # credentials fall back to the client IP. The verdict is left in the request
+  # env for V2::BaseController, which owns the single last_used_at write.
   throttle("v2_protected", limit: ->(_req) { Rack::Attack.v2_write_limit }, period: 1.minute) do |req|
     if req.path.start_with?("/v2/") && !(req.get? || req.head?)
-      auth = req.get_header("HTTP_AUTHORIZATION")
-      auth.present? ? "auth:#{Digest::SHA256.hexdigest(auth)}" : "ip:#{req.ip}"
+      result = Auth::V2Credentials.verify(ActionDispatch::Request.new(req.env))
+      result ? "pat:#{result.pat.id}" : "ip:#{req.ip}"
     end
   end
 
