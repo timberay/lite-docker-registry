@@ -32,6 +32,13 @@ class CleanupOrphanedBlobsJob < ApplicationJob
       next if blob.references_count > 0
       next if blob.referenced?
 
+      # Rows written before digest validation may hold a path-traversal digest.
+      # Never turn one into a file delete; leave the row for the operator.
+      unless BlobStore.valid_digest?(blob.digest)
+        Rails.logger.warn("CleanupOrphanedBlobsJob: skipping blob #{blob.id} with malformed digest")
+        next
+      end
+
       blob_store.delete(blob.digest)
       blob.destroy!
     end

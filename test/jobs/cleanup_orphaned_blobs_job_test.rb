@@ -89,6 +89,28 @@ class CleanupOrphanedBlobsJobTest < ActiveJob::TestCase
     assert_equal false, @blob_store.exists?(digest)
   end
 
+  # SEC-01: rows stored before digest validation existed may hold path-traversal
+  # digests. GC must leave the target file alone and keep processing other rows.
+  test "perform skips a blob row with a malformed digest and still collects the rest" do
+    name = "victim-#{SecureRandom.hex(4)}.sqlite3"
+    outside = File.join(File.dirname(@store_dir), name)
+    File.write(outside, "precious")
+    Blob.create!(digest: "sha256:../../#{name}", size: 1, references_count: 0, created_at: 2.hours.ago, updated_at: 2.hours.ago)
+
+    content = "orphan after the bad row"
+    digest = DigestCalculator.compute(content)
+    @blob_store.put(digest, StringIO.new(content))
+    Blob.create!(digest: digest, size: content.bytesize, references_count: 0, created_at: 2.hours.ago, updated_at: 2.hours.ago)
+
+    assert_nothing_raised { CleanupOrphanedBlobsJob.perform_now }
+
+    assert File.exist?(outside), "file outside the store must survive GC"
+    assert Blob.find_by(digest: "sha256:../../#{name}").present?, "malformed row is left for the operator"
+    assert_nil Blob.find_by(digest: digest)
+  ensure
+    FileUtils.rm_f(outside) if outside
+  end
+
   # E-32: GC must preserve a blob that is shared across repositories.
   # Two repos each have a manifest referencing blob B (references_count = 2).
   # After deleting the manifest in repoA (which decrements references_count to 1),

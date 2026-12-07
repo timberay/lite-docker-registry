@@ -83,6 +83,17 @@ class ManifestProcessor
     unless parsed["layers"].is_a?(Array)
       raise Registry::ManifestInvalid, "missing layers"
     end
+
+    unless parsed["layers"].all?(Hash)
+      raise Registry::ManifestInvalid, "layers must be descriptor objects"
+    end
+
+    # Digests in the body become blob-store paths (exists?, extract_config, GC
+    # delete), so they get the same format check as digests in the URL.
+    digests = [ parsed["config"]["digest"], *parsed["layers"].map { |l| l["digest"] } ]
+    unless digests.all? { |d| BlobStore.valid_digest?(d) }
+      raise Registry::ManifestInvalid, "manifest references a malformed digest"
+    end
   end
 
   def extract_config(config_digest)

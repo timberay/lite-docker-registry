@@ -108,7 +108,7 @@ class ManifestProcessorTest < ActiveSupport::TestCase
     bad_json = {
       schemaVersion: 2,
       mediaType: "application/vnd.docker.distribution.manifest.v2+json",
-      config: { mediaType: "application/vnd.docker.container.image.v1+json", size: 100, digest: "sha256:nonexistent" },
+      config: { mediaType: "application/vnd.docker.container.image.v1+json", size: 100, digest: "sha256:#{"0" * 64}" },
       layers: []
     }.to_json
 
@@ -116,6 +116,45 @@ class ManifestProcessorTest < ActiveSupport::TestCase
       processor.call("test-repo", "v1", "application/vnd.docker.distribution.manifest.v2+json", bad_json, actor: "anonymous")
     end
     assert_match(/config blob not found/, err.message)
+  end
+
+  # SEC-01: digests inside the manifest body become filesystem paths (exists?,
+  # extract_config, GC delete), so they must be validated like URL digests.
+  test "call rejects a path-traversal layer digest without creating a blob row" do
+    name = "production-#{SecureRandom.hex(4)}.sqlite3"
+    outside = File.join(File.dirname(store_dir), name)
+    File.write(outside, "precious")
+    evil = "sha256:../../#{name}"
+    payload = JSON.parse(manifest_json).tap { |m| m["layers"][0]["digest"] = evil }.to_json
+
+    assert_raises(Registry::ManifestInvalid) do
+      processor.call("test-repo", "v1", "application/vnd.docker.distribution.manifest.v2+json", payload, actor: "anonymous", owner_identity: identities(:tonny_google))
+    end
+    assert_nil Blob.find_by(digest: evil)
+  ensure
+    FileUtils.rm_f(outside) if outside
+  end
+
+  test "call rejects a path-traversal config digest pointing at an existing outside file" do
+    name = "secret-#{SecureRandom.hex(4)}.json"
+    outside = File.join(File.dirname(store_dir), name)
+    File.write(outside, { architecture: "LEAKED" }.to_json)
+    payload = JSON.parse(manifest_json).tap { |m| m["config"]["digest"] = "sha256:../../#{name}" }.to_json
+
+    assert_raises(Registry::ManifestInvalid) do
+      processor.call("test-repo", "v1", "application/vnd.docker.distribution.manifest.v2+json", payload, actor: "anonymous", owner_identity: identities(:tonny_google))
+    end
+    assert_equal 0, Manifest.count
+  ensure
+    FileUtils.rm_f(outside) if outside
+  end
+
+  test "call rejects layers that are not descriptor objects" do
+    payload = JSON.parse(manifest_json).tap { |m| m["layers"] = [ 5 ] }.to_json
+
+    assert_raises(Registry::ManifestInvalid) do
+      processor.call("test-repo", "v1", "application/vnd.docker.distribution.manifest.v2+json", payload, actor: "anonymous", owner_identity: identities(:tonny_google))
+    end
   end
 
   test "call handles digest reference instead of tag name" do

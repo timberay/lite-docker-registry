@@ -289,9 +289,8 @@ class V2::BlobUploadEdgesTest < ActionDispatch::IntegrationTest
 
   # ---------------------------------------------------------------------------
   # UC-V2-013.e4 — finalize without `?digest=` query param.
-  # The controller passes nil to `BlobStore#finalize_upload`, which calls
-  # `DigestCalculator.verify!(io, nil)` → mismatch → Registry::DigestMismatch
-  # → 400 DIGEST_INVALID.
+  # The controller passes nil to `BlobStore#finalize_upload`, whose path lookup
+  # rejects the malformed digest → Registry::DigestInvalid → 400 DIGEST_INVALID.
   # ---------------------------------------------------------------------------
   test "PUT finalize without digest query param returns 400 DIGEST_INVALID" do
     post "/v2/#{@repo_name}/blobs/uploads", headers: basic_auth_for

@@ -1,6 +1,14 @@
 class BlobStore
   CHUNK_SIZE = 64 * 1024 # 64KB
 
+  # `<algorithm>:<hex>` with the algorithm-specific hex length. Digests become
+  # filesystem paths, so anything else (e.g. `sha256:../../x`) is refused.
+  DIGEST_FORMAT = /\A(?:sha256:\h{64}|sha512:\h{128})\z/
+
+  def self.valid_digest?(digest)
+    digest.is_a?(String) && DIGEST_FORMAT.match?(digest)
+  end
+
   def initialize(root_path = Rails.configuration.storage_path)
     @root_path = root_path.to_s
   end
@@ -12,24 +20,34 @@ class BlobStore
     File.open(path, "rb")
   end
 
+  # Streams io into a private temp file while hashing it, and publishes the
+  # temp file only if the hash matches. The bytes stored are exactly the bytes
+  # verified, even if the source keeps growing (concurrent PATCH). Publishing
+  # never replaces an existing blob: File.link fails with EEXIST instead.
   def put(digest, io)
     target = path_for(digest)
-    return if File.exist?(target)
-
     FileUtils.mkdir_p(File.dirname(target))
     tmp = "#{target}.#{SecureRandom.hex(8)}.tmp"
+    sha = Digest::SHA256.new
 
     File.open(tmp, "wb") do |f|
       io.rewind if io.respond_to?(:rewind)
       while (chunk = io.read(CHUNK_SIZE))
+        sha.update(chunk)
         f.write(chunk)
       end
     end
 
-    File.rename(tmp, target)
-  rescue => e
+    actual = "sha256:#{sha.hexdigest}"
+    raise Registry::DigestMismatch, "digest mismatch: expected #{digest}, got #{actual}" unless actual == digest
+
+    begin
+      File.link(tmp, target)
+    rescue Errno::EEXIST
+      # Already stored; its content has the same digest.
+    end
+  ensure
     FileUtils.rm_f(tmp) if tmp
-    raise e
   end
 
   def exists?(digest)
@@ -41,6 +59,8 @@ class BlobStore
   end
 
   def path_for(digest)
+    raise Registry::DigestInvalid, "digest '#{digest}' is malformed" unless self.class.valid_digest?(digest)
+
     algorithm, hex = digest.split(":")
     shard = hex[0..1]
     File.join(@root_path, "blobs", algorithm, shard, hex)
@@ -78,8 +98,8 @@ class BlobStore
 
   def finalize_upload(uuid, digest)
     data_path = File.join(upload_dir(uuid), "data")
-    DigestCalculator.verify!(File.open(data_path, "rb"), digest)
-    put(digest, File.open(data_path, "rb"))
+    FileUtils.touch(data_path) # PUT with no PATCH and an empty body is a 0-byte blob
+    File.open(data_path, "rb") { |f| put(digest, f) }
     cancel_upload(uuid)
   end
 
