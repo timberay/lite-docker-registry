@@ -35,6 +35,7 @@ class CleanupOrphanedBlobsJob < ApplicationJob
       blob.reload
       next if blob.references_count > 0
       next if blob.referenced?
+      next unless blob.grace_expired? # touched since the selection query
 
       # Rows written before digest validation may hold a path-traversal digest.
       # Never turn one into a file delete; leave the row for the operator.

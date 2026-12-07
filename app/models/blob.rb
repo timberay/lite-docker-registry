@@ -15,6 +15,11 @@ class Blob < ApplicationRecord
   # is separate from the 24-hour upload session idle TTL (BlobStore::UPLOAD_TTL).
   GRACE_PERIOD = 1.hour
 
+  # Exactly GRACE_PERIOD old is still inside the grace.
+  def grace_expired?(now = Time.current)
+    updated_at < now - GRACE_PERIOD
+  end
+
   # A blob is live if ANY manifest references it — either as a layer (via a
   # Layer row) or as the image config (manifests.config_digest, which has no
   # Layer row and never bumps references_count). references_count is a fast
