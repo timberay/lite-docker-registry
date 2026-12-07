@@ -50,10 +50,7 @@ class V2::BlobUploadsController < V2::BaseController
 
     blob_store.finalize_upload(upload.uuid, digest)
 
-    Blob.create_or_find_by!(digest: digest) do |b|
-      b.size = blob_store.size(digest)
-      b.content_type = "application/octet-stream"
-    end
+    confirm_blob!(digest)
 
     upload.destroy!
 
@@ -125,10 +122,7 @@ class V2::BlobUploadsController < V2::BaseController
     blob_store.append_upload(uuid, request.body)
     blob_store.finalize_upload(uuid, digest)
 
-    Blob.create_or_find_by!(digest: digest) do |b|
-      b.size = blob_store.size(digest)
-      b.content_type = "application/octet-stream"
-    end
+    confirm_blob!(digest)
 
     response.headers["Docker-Content-Digest"] = digest
     response.headers["Location"] = "/v2/#{repo_name}/blobs/#{digest}"
@@ -159,6 +153,28 @@ class V2::BlobUploadsController < V2::BaseController
     else
       handle_start_upload
     end
+  end
+
+  # Records a blob whose bytes BlobStore#finalize_upload has just verified and
+  # published. Re-confirming a known digest (a client re-pushing, or losing the
+  # first-create race) keeps the existing row's size, content_type, and
+  # references_count, and always refreshes updated_at so the orphaned-blob GC
+  # grace window restarts. No access-rate throttle applies here.
+  def confirm_blob!(digest)
+    existing = Blob.find_by(digest: digest)
+    return existing.touch if existing
+
+    Blob.create!(digest: digest, size: blob_store.size(digest), content_type: "application/octet-stream")
+  rescue ActiveRecord::RecordNotUnique
+    Blob.find_by!(digest: digest).touch
+  rescue ActiveRecord::RecordInvalid => e
+    raise unless digest_taken_only?(e.record)
+
+    Blob.find_by!(digest: digest).touch
+  end
+
+  def digest_taken_only?(record)
+    record.is_a?(Blob) && record.errors.all? { |error| error.attribute == :digest && error.type == :taken }
   end
 
   def source_references_blob?(source, blob)

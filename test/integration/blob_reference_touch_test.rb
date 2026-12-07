@@ -69,10 +69,125 @@ class BlobReferenceTouchTest < ActionDispatch::IntegrationTest
                     "honored mount must touch updated_at (GC re-reference grace)"
   end
 
-  # NOTE: upload finalize (monolithic / chunked complete) is intentionally NOT
-  # asserted here. A finalized blob is freshly created (updated_at == now), so
-  # the grace window already protects it without an extra touch; and a client
-  # never re-finalizes an already-known blob (docker skips upload after a 200
-  # HEAD). The race-relevant accesses of a *long-lived* blob are HEAD/GET and
-  # cross-repo mount, covered above.
+  # Re-confirming a blob that already exists (a client re-pushing, or losing
+  # the first-create race) must succeed, keep the stored bytes and the row's
+  # size/references_count, and refresh updated_at unconditionally so the GC
+  # grace window restarts — even when the last touch was only minutes ago.
+  def recent_blob(references_count: 3)
+    Blob.create!(digest: @digest, size: @content.bytesize,
+                 references_count: references_count, updated_at: 2.minutes.ago)
+  end
+
+  def new_repo_name
+    "reconfirm-#{SecureRandom.hex(4)}"
+  end
+
+  def monolithic_upload(repo_name, body)
+    post "/v2/#{repo_name}/blobs/uploads?digest=#{@digest}",
+         params: body,
+         headers: { "CONTENT_TYPE" => "application/octet-stream" }.merge(@auth)
+  end
+
+  def chunked_upload(repo_name, body)
+    post "/v2/#{repo_name}/blobs/uploads", headers: @auth
+    assert_response 202
+    uuid = response.headers["Docker-Upload-UUID"]
+    patch "/v2/#{repo_name}/blobs/uploads/#{uuid}",
+          params: body,
+          headers: { "CONTENT_TYPE" => "application/octet-stream" }.merge(@auth)
+    assert_response 202
+    put "/v2/#{repo_name}/blobs/uploads/#{uuid}?digest=#{@digest}", headers: @auth
+  end
+
+  def assert_reconfirmed(blob, before)
+    assert_response 201
+    assert_equal @digest, response.headers["Docker-Content-Digest"]
+    blob.reload
+    assert_operator blob.updated_at, :>, before, "re-confirm must refresh updated_at (GC grace)"
+    assert_equal @content.bytesize, blob.size
+    assert_equal 3, blob.references_count
+    assert_equal 1, Blob.where(digest: @digest).count
+    assert_equal @content.b, File.binread(@blob_store.path_for(@digest))
+  end
+
+  def assert_untouched(blob, before)
+    assert_response 400
+    assert_equal "DIGEST_INVALID", JSON.parse(response.body)["errors"][0]["code"]
+    blob.reload
+    assert_equal before, blob.updated_at
+    assert_equal 3, blob.references_count
+    assert_equal @content.b, File.binread(@blob_store.path_for(@digest))
+  end
+
+  # Makes the first Blob.find_by miss, as if the winner row was inserted
+  # between the lookup and the create (first-create race).
+  def with_first_blob_lookup_missing
+    calls = 0
+    Blob.define_singleton_method(:find_by) do |*args, **kwargs|
+      calls += 1
+      calls == 1 ? nil : super(*args, **kwargs)
+    end
+    yield
+  ensure
+    Blob.singleton_class.send(:remove_method, :find_by)
+  end
+
+  test "monolithic re-upload of an existing blob returns 201 and refreshes updated_at" do
+    blob = recent_blob
+    before = blob.updated_at
+
+    monolithic_upload(new_repo_name, @content)
+
+    assert_reconfirmed(blob, before)
+  end
+
+  test "chunked re-upload of an existing blob returns 201 and refreshes updated_at" do
+    blob = recent_blob
+    before = blob.updated_at
+
+    chunked_upload(new_repo_name, @content)
+
+    assert_reconfirmed(blob, before)
+  end
+
+  test "monolithic re-upload with mismatched bytes keeps the existing file and grace" do
+    blob = recent_blob
+    before = blob.updated_at
+
+    monolithic_upload(new_repo_name, "tampered bytes")
+
+    assert_untouched(blob, before)
+  end
+
+  test "chunked re-upload with mismatched bytes keeps the existing file and grace" do
+    blob = recent_blob
+    before = blob.updated_at
+
+    chunked_upload(new_repo_name, "tampered bytes")
+
+    assert_untouched(blob, before)
+  end
+
+  test "first-create race lost on the model uniqueness check converges on the winner row" do
+    blob = recent_blob
+    before = blob.updated_at
+
+    with_first_blob_lookup_missing { monolithic_upload(new_repo_name, @content) }
+
+    assert_reconfirmed(blob, before)
+  end
+
+  test "first-create race lost on the DB unique index converges on the winner row" do
+    blob = recent_blob
+    before = blob.updated_at
+
+    Blob.define_singleton_method(:create!) { |*, **| raise ActiveRecord::RecordNotUnique, "race" }
+    begin
+      with_first_blob_lookup_missing { chunked_upload(new_repo_name, @content) }
+    ensure
+      Blob.singleton_class.send(:remove_method, :create!)
+    end
+
+    assert_reconfirmed(blob, before)
+  end
 end
