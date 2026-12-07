@@ -15,7 +15,7 @@ require "test_helper"
 #   8. POST /v2/:name/blobs/uploads                — covered
 #   9. DELETE /v2/:name/manifests/:ref             — covered
 #  10. anonymous_pull_enabled=false gates pull     — covered
-#  11. PullEvent remote_ip attribution             — covered (column verified)
+#  11. PullEvent remote_ip attribution             — covered (authenticated only, DA6)
 #
 # Scenario 6 is intentionally skipped: V2::BlobsController#show requires a real
 # blob on disk (BlobStore#exists? is a filesystem check), Minitest 6.0.4 has no
@@ -130,10 +130,19 @@ class AnonymousPullRegressionTest < ActionDispatch::IntegrationTest
 
   # --- Pull event attribution (remote_ip column confirmed in schema) ---
 
-  test "anonymous GET manifest records PullEvent with remote_ip" do
+  # delete-auth.DA6: only authenticated pulls leave a detail row.
+  test "anonymous GET manifest records no PullEvent" do
+    assert_no_difference -> { PullEvent.count } do
+      get "/v2/#{@repo.name}/manifests/#{@tag.name}"
+    end
+    assert_response :ok
+    assert_equal 1, @manifest.reload.pull_count
+  end
+
+  test "authenticated GET manifest records PullEvent with remote_ip" do
     assert_difference -> { PullEvent.count }, +1 do
       get "/v2/#{@repo.name}/manifests/#{@tag.name}",
-          env: { "REMOTE_ADDR" => "10.0.0.42" }
+          headers: basic_auth_for, env: { "REMOTE_ADDR" => "10.0.0.42" }
     end
     event = PullEvent.order(:occurred_at).last
     assert_equal "10.0.0.42", event.remote_ip
