@@ -479,8 +479,8 @@ Blob storage uses reference counting:
 
 - `Blob.references_count` is incremented by `ManifestProcessor` when creating layers.
 - It is decremented by `RepositoriesController#destroy`, `V2::ManifestsController#destroy`, and `CleanupOrphanedBlobsJob#cleanup_orphaned_manifests` (which detects manifests that lost all tags).
-- When `references_count` reaches 0, the blob becomes eligible for deletion once it has been unused for an hour (`Blob::GRACE_PERIOD`; upload, mount, HEAD and GET refresh `updated_at`, at most every five minutes for ordinary access, so the grace left after an access can be 55 minutes). `CleanupOrphanedBlobsJob` reloads the row and re-checks references and the grace before deleting, closing the race with concurrent pushes that might have mounted the blob.
-- A direct `DELETE /v2/:name/blobs/:digest` applies the same rules: `409 BLOB_REFERENCED` while a manifest references the blob, `409 DENIED` within the grace.
+- When `references_count` reaches 0, the blob becomes eligible for deletion once it has been unused for an hour (`Blob::GRACE_PERIOD`; upload, mount, HEAD and GET refresh `updated_at`, at most every five minutes for ordinary access, so the grace left after an access can be 55 minutes). `CleanupOrphanedBlobsJob` reloads the row and re-checks references and the grace before deleting. This narrows, but does not close, the race with a concurrent push or mount: there is no lock, so a reference or mount that lands after the last check and before the file delete can still lose the blob.
+- A direct `DELETE /v2/:name/blobs/:digest` applies the same rules: `409 BLOB_REFERENCED` while a manifest references the blob, `409 DENIED` within the grace. The same unlocked race after its last check applies.
 
 Web UI tag deletion only destroys the `Tag` row — the corresponding `Manifest` is left for the orphan sweep on the next job run. This keeps delete operations fast and makes deletion undoable until GC catches up.
 
