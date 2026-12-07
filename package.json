@@ -1,5 +1,5 @@
 {
-  "name": "open-repo",
+  "name": "lite-docker-registry",
   "version": "1.0.0",
   "private": true,
   "scripts": {

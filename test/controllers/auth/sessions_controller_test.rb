@@ -115,7 +115,8 @@ class Auth::SessionsControllerTest < ActionDispatch::IntegrationTest
   test "GET /sign_in shows project description and PAT/help pointers" do
     get "/sign_in"
     assert_response :ok
-    assert_select "p", text: /open-repo.*self-hosted Docker registry/i
+    assert_select "meta[name=application-name][content=?]", "Lite Docker Registry"
+    assert_select "p", text: /Lite Docker Registry.*self-hosted Docker registry/i
     assert_select "a[href=?]", "/help", text: /Setup guide/i
   end
 end

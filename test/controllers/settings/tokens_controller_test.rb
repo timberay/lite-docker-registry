@@ -17,7 +17,7 @@ class Settings::TokensControllerTest < ActionDispatch::IntegrationTest
     assert_select "td", text: "laptop"
   end
 
-  # B-40: /settings/tokens must explain that oprk_ identifies open-repo PATs.
+  # B-40: /settings/tokens must explain that oprk_ identifies Lite Docker Registry PATs.
   test "GET /settings/tokens explains the oprk_ token prefix" do
     post "/testing/sign_in", params: { user_id: users(:tonny).id }
     get settings_tokens_path

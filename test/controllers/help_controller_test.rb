@@ -21,7 +21,7 @@ class HelpControllerTest < ActionDispatch::IntegrationTest
     assert_includes response.body, "Setup Guide"
   end
 
-  # B-40: /help must explain that oprk_ identifies open-repo PATs.
+  # B-40: /help must explain that oprk_ identifies Lite Docker Registry PATs.
   test "GET /help explains the oprk_ token prefix" do
     get "/help"
     assert_response 200

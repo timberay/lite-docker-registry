@@ -2,5 +2,5 @@ const { test, expect } = require('@playwright/test');
 
 test('homepage loads', async ({ page }) => {
   await page.goto('/');
-  await expect(page).toHaveTitle(/Open Repo/);
+  await expect(page).toHaveTitle(/Lite Docker Registry/);
 });
