@@ -3,6 +3,7 @@ require "test_helper"
 class V2::ManifestsControllerTest < ActionDispatch::IntegrationTest
   include RepositoryRaceHelpers
   include ManifestDeleteHelpers
+  include TagDeleteHelpers
 
   def config_content
     @config_content ||= File.read(Rails.root.join("test/fixtures/configs/image_config.json"))
@@ -364,6 +365,40 @@ class V2::ManifestsControllerTest < ActionDispatch::IntegrationTest
     delete "/v2/#{@repo_name}/manifests/v1.0.0", headers: basic_auth_for
     assert_response 409
     assert_equal digest, @repo.tags.find_by!(name: "v1.0.0").manifest.digest
+  end
+
+  test "registry DELETE honors a custom regex changed after the request loaded the repository" do
+    @repo.update!(tag_protection_policy: "custom_regex", tag_protection_pattern: "^keep-")
+    manifest = push_manifest(@blob_store, @repo_name, [ store_layer(@blob_store, 10) ], tag: "release-1")
+    before = delete_state(@repo)
+
+    on_delete_authorization(-> { @repo.update!(tag_protection_pattern: "^release-") }) do
+      delete "/v2/#{@repo_name}/manifests/#{manifest.digest}", headers: basic_auth_for
+    end
+
+    assert_response 409
+    assert_equal "release-1", JSON.parse(response.body)["errors"].first["detail"]["tag"]
+    assert_equal before, delete_state(@repo), "a refused delete must leave no audit row or partial delete"
+  end
+
+  # Guard: the manifest's tags are read at the in-transaction check, so a
+  # protected tag attached before it blocks the delete of every tag.
+  test "registry DELETE refuses when a protected tag is attached to the manifest before the check" do
+    @repo.update!(tag_protection_policy: "semver")
+    manifest = push_manifest(@blob_store, @repo_name, [ store_layer(@blob_store, 10) ], tag: "latest")
+    before = nil
+    attach = lambda do
+      @repo.tags.create!(name: "v1.0.0", manifest: manifest)
+      before = delete_state(@repo)
+    end
+
+    on_delete_authorization(attach) do
+      delete "/v2/#{@repo_name}/manifests/#{manifest.digest}", headers: basic_auth_for
+    end
+
+    assert_response 409
+    assert_equal "v1.0.0", JSON.parse(response.body)["errors"].first["detail"]["tag"]
+    assert_equal before, delete_state(@repo), "the unprotected tag and its audit must not be deleted either"
   end
 
   test "DELETE /v2/:name/manifests/:digest when connected tag is protected returns 409 Conflict with DENIED envelope" do
