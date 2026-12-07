@@ -401,6 +401,17 @@ class V2::ManifestsControllerTest < ActionDispatch::IntegrationTest
     assert_equal before, delete_state(@repo), "the unprotected tag and its audit must not be deleted either"
   end
 
+  test "registry DELETE answers NAME_UNKNOWN when the repository is deleted after the request loaded it" do
+    manifest = push_manifest(@blob_store, @repo_name, [ store_layer(@blob_store, 10) ], tag: "x")
+
+    on_delete_authorization(-> { Repository.find(@repo.id).destroy! }) do
+      delete "/v2/#{@repo_name}/manifests/#{manifest.digest}", headers: basic_auth_for
+    end
+
+    assert_response 404
+    assert_equal "NAME_UNKNOWN", JSON.parse(response.body)["errors"].first["code"]
+  end
+
   test "DELETE /v2/:name/manifests/:digest when connected tag is protected returns 409 Conflict with DENIED envelope" do
     repo = Repository.create!(name: "example", tag_protection_policy: "semver", owner_identity: identities(:tonny_google))
     manifest = repo.manifests.create!(digest: "sha256:#{"a" * 64}", media_type: "application/vnd.docker.distribution.manifest.v2+json", payload: "{}", size: 2)

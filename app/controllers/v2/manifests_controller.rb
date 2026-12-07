@@ -91,6 +91,10 @@ class V2::ManifestsController < V2::BaseController
     end
 
     head :accepted
+  rescue ActiveRecord::RecordNotFound
+    # The repository was deleted after authorization, before the fresh
+    # re-read (find_manifest! maps its own misses to MANIFEST_UNKNOWN).
+    raise Registry::NameUnknown, "repository '#{repo_name}' not found"
   end
 
   private
