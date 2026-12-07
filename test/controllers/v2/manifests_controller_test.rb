@@ -352,6 +352,40 @@ class V2::ManifestsControllerTest < ActionDispatch::IntegrationTest
     assert_equal 0, @repo.reload.total_size
   end
 
+  # delete-auth.DA6: pull detail rows go in one set-based statement inside
+  # the manifest delete transaction.
+  test "DELETE removes every pull event of the manifest in one statement" do
+    a = store_layer(@blob_store, 100)
+    one = push_manifest(@blob_store, @repo_name, [ a ], tag: "one")
+    two = push_manifest(@blob_store, @repo_name, [ a, a ], tag: "two")
+    assert_not_equal one.id, two.id
+    3.times { add_pull_event(one) }
+    kept = add_pull_event(two)
+
+    deletes = pull_event_delete_statements do
+      delete "/v2/#{@repo_name}/manifests/#{one.digest}", headers: basic_auth_for
+    end
+
+    assert_response 202
+    assert_equal 1, deletes.size, "expected one DELETE of pull_events, got: #{deletes.inspect}"
+    assert_equal [ kept.id ], PullEvent.pluck(:id)
+  end
+
+  test "DELETE keeps the pull events when the delete fails, and a retry removes them" do
+    a = store_layer(@blob_store, 100)
+    one = push_manifest(@blob_store, @repo_name, [ a ], tag: "one")
+    events = Array.new(2) { add_pull_event(one) }
+
+    fail_after_size_refresh do
+      assert_raises(RuntimeError) { delete "/v2/#{@repo_name}/manifests/#{one.digest}", headers: basic_auth_for }
+    end
+    assert_equal events.map(&:id).sort, PullEvent.where(manifest_id: one.id).order(:id).pluck(:id)
+
+    delete "/v2/#{@repo_name}/manifests/#{one.digest}", headers: basic_auth_for
+    assert_response 202
+    assert_equal 0, PullEvent.count
+  end
+
   test "DELETE rolls back counts, manifest, tags, audit rows and size when it fails, and a retry succeeds" do
     a, b = store_layer(@blob_store, 100), store_layer(@blob_store, 20)
     one = push_manifest(@blob_store, @repo_name, [ a, a, b ], tag: "one")
@@ -746,6 +780,21 @@ class V2::ManifestsControllerTest < ActionDispatch::IntegrationTest
   end
 
   private
+
+  def add_pull_event(manifest)
+    PullEvent.create!(manifest: manifest, repository: manifest.repository, tag_name: "one", occurred_at: Time.current)
+  end
+
+  def pull_event_delete_statements
+    statements = []
+    subscriber = ActiveSupport::Notifications.subscribe("sql.active_record") do |*, payload|
+      statements << payload[:sql] if payload[:sql].match?(/\ADELETE FROM "pull_events"/i)
+    end
+    yield
+    statements
+  ensure
+    ActiveSupport::Notifications.unsubscribe(subscriber)
+  end
 
   def manifest_update_statements
     statements = []
