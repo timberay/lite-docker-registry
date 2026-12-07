@@ -301,8 +301,20 @@ class CleanupOrphanedBlobsJobTest < ActiveJob::TestCase
     assert_equal true, @blob_store.exists?(config_digest), "config blob file must survive GC"
   end
 
-  # cleanup_stale_uploads happy-path companion (older than max_age -> deleted)
-  test "perform removes upload dirs older than 1 hour" do
+  # cleanup_stale_uploads happy-path companion (older than UPLOAD_TTL -> deleted)
+  test "perform removes upload dirs idle for more than 24 hours" do
+    uuid = SecureRandom.uuid
+    upload_dir = File.join(@store_dir, "uploads", uuid)
+    FileUtils.mkdir_p(upload_dir)
+    File.write(File.join(upload_dir, "startedat"), 25.hours.ago.iso8601)
+
+    CleanupOrphanedBlobsJob.perform_now
+
+    assert_equal false, Dir.exist?(upload_dir), "stale upload dir should be removed"
+  end
+
+  # The session TTL is 24 hours, not the 1-hour published-blob grace.
+  test "perform keeps upload dirs idle for less than 24 hours" do
     uuid = SecureRandom.uuid
     upload_dir = File.join(@store_dir, "uploads", uuid)
     FileUtils.mkdir_p(upload_dir)
@@ -310,7 +322,7 @@ class CleanupOrphanedBlobsJobTest < ActiveJob::TestCase
 
     CleanupOrphanedBlobsJob.perform_now
 
-    assert_equal false, Dir.exist?(upload_dir), "stale upload dir should be removed"
+    assert Dir.exist?(upload_dir), "an upload idle for 2 hours is still live"
   end
 
   # cleanup_stale_uploads negative companion (younger than max_age -> kept)
@@ -341,5 +353,83 @@ class CleanupOrphanedBlobsJobTest < ActiveJob::TestCase
     end
 
     assert Dir.exist?(upload_dir), "unparseable upload dir should be left in place"
+  end
+
+  # --- R3: upload session rows ---
+
+  def upload_repo
+    @upload_repo ||= Repository.create!(name: "upload-repo-#{SecureRandom.hex(4)}", owner_identity: identities(:tonny_google))
+  end
+
+  def session_dir(uuid)
+    File.join(@store_dir, "uploads", uuid)
+  end
+
+  def write_session(uuid, started:)
+    FileUtils.mkdir_p(session_dir(uuid))
+    File.write(File.join(session_dir(uuid), "startedat"), started.is_a?(String) ? started : started.iso8601)
+  end
+
+  test "perform removes a stale session's directory and its row together" do
+    upload = upload_repo.blob_uploads.create!(uuid: SecureRandom.uuid, created_at: 25.hours.ago)
+    write_session(upload.uuid, started: 25.hours.ago)
+
+    CleanupOrphanedBlobsJob.perform_now
+
+    assert_not Dir.exist?(session_dir(upload.uuid))
+    assert_not BlobUpload.exists?(upload.id)
+  end
+
+  test "perform keeps an old session row whose directory had recent activity" do
+    upload = upload_repo.blob_uploads.create!(uuid: SecureRandom.uuid, created_at: 48.hours.ago)
+    write_session(upload.uuid, started: 48.hours.ago)
+    File.write(File.join(session_dir(upload.uuid), "data"), "chunk")
+
+    CleanupOrphanedBlobsJob.perform_now
+
+    assert Dir.exist?(session_dir(upload.uuid))
+    assert BlobUpload.exists?(upload.id)
+  end
+
+  test "perform keeps the row of a session whose start time is corrupt" do
+    upload = upload_repo.blob_uploads.create!(uuid: SecureRandom.uuid, created_at: 48.hours.ago)
+    write_session(upload.uuid, started: "not-a-timestamp")
+
+    CleanupOrphanedBlobsJob.perform_now
+
+    assert Dir.exist?(session_dir(upload.uuid))
+    assert BlobUpload.exists?(upload.id)
+  end
+
+  test "perform removes a row whose directory is gone once it is older than 24 hours" do
+    old = upload_repo.blob_uploads.create!(uuid: SecureRandom.uuid, created_at: 25.hours.ago)
+    young = upload_repo.blob_uploads.create!(uuid: SecureRandom.uuid, created_at: 1.hour.ago)
+
+    CleanupOrphanedBlobsJob.perform_now
+
+    assert_not BlobUpload.exists?(old.id), "a row with no directory for over 24 hours is reclaimed"
+    assert BlobUpload.exists?(young.id), "a young row without a directory is left for the next run"
+  end
+
+  test "perform removes a stale directory that has no row (monolithic leftovers)" do
+    uuid = SecureRandom.uuid
+    write_session(uuid, started: 25.hours.ago)
+    File.write(File.join(session_dir(uuid), "data"), "partial")
+    File.utime(25.hours.ago.to_time, 25.hours.ago.to_time, File.join(session_dir(uuid), "data"))
+
+    CleanupOrphanedBlobsJob.perform_now
+
+    assert_not Dir.exist?(session_dir(uuid))
+  end
+
+  test "perform is repeatable over upload sessions" do
+    upload = upload_repo.blob_uploads.create!(uuid: SecureRandom.uuid, created_at: 25.hours.ago)
+    write_session(upload.uuid, started: 25.hours.ago)
+
+    assert_nothing_raised do
+      CleanupOrphanedBlobsJob.perform_now
+      CleanupOrphanedBlobsJob.perform_now
+    end
+    assert_not BlobUpload.exists?(upload.id)
   end
 end
