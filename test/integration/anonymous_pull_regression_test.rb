@@ -63,6 +63,37 @@ class AnonymousPullRegressionTest < ActionDispatch::IntegrationTest
     assert_response :ok
   end
 
+  # --- Supplied credentials are always judged (delete-auth.DA6) ---
+  # Anonymous reads skip authentication only when no Authorization header is
+  # present; falling back to anonymous would hide a client's stale credentials.
+
+  test "GET /v2/:name/manifests/:ref with invalid credentials 401 + Basic challenge" do
+    get "/v2/#{@repo.name}/manifests/#{@tag.name}",
+        headers: basic_auth_for(pat_raw: "oprk_bogus_token")
+    assert_response :unauthorized
+    assert_equal %(Basic realm="Registry"), response.headers["WWW-Authenticate"]
+  end
+
+  test "HEAD /v2/:name/manifests/:ref with a mismatched email 401" do
+    head "/v2/#{@repo.name}/manifests/#{@manifest.digest}",
+         headers: basic_auth_for(email: "someone-else@timberay.com")
+    assert_response :unauthorized
+  end
+
+  test "GET /v2/_catalog with a malformed Authorization header 401" do
+    get "/v2/_catalog", headers: { "Authorization" => "Basic not-base64!" }
+    assert_response :unauthorized
+  end
+
+  test "GET /v2/:name/manifests/:ref with valid credentials authenticates the token" do
+    pat = personal_access_tokens(:tonny_cli_active)
+    pat.update_column(:last_used_at, nil)
+
+    get "/v2/#{@repo.name}/manifests/#{@tag.name}", headers: basic_auth_for
+    assert_response :ok
+    assert_not_nil pat.reload.last_used_at
+  end
+
   # --- Write paths require auth (401 + Basic challenge) ---
 
   test "PUT /v2/:name/manifests/:ref without token 401 + Basic challenge" do

@@ -42,9 +42,12 @@ class V2::BaseController < ActionController::API
     %w[blobs show]
   ].freeze
 
+  # A supplied Authorization header is always judged: falling back to
+  # anonymous would report success to a client with stale credentials.
   def anonymous_pull_allowed?
     return false unless Rails.configuration.x.registry.anonymous_pull_enabled
     return false unless request.get? || request.head?
+    return false if request.authorization.present?
     ANONYMOUS_PULL_ENDPOINTS.include?([ controller_name, action_name ])
   end
 
