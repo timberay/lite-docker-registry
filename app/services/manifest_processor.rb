@@ -19,9 +19,8 @@ class ManifestProcessor
     # identity (the authenticated pusher), never an admin. The controller
     # normally creates the repo before reaching this point, so this branch is a
     # fallback for direct service callers; owner_identity must be present then.
-    repository = Repository.find_or_create_by!(name: repo_name) do |r|
-      r.owner_identity = owner_identity
-    end
+    # Losing the first-write race returns the winner's repository unchanged.
+    repository = Repository.find_or_create_by_name!(repo_name, owner_identity_id: owner_identity&.id)
     digest = DigestCalculator.compute(payload)
 
     tag_name = reference if reference.present? && !reference.start_with?("sha256:")
