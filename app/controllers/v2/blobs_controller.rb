@@ -35,6 +35,15 @@ class V2::BlobsController < V2::BaseController
             "blob '#{blob.digest}' is still referenced by a manifest (layer or config)"
     end
 
+    # Same grace as CleanupOrphanedBlobsJob: a blob used within the last hour
+    # may belong to an in-flight push that has not PUT its manifest yet.
+    # Re-read so a HEAD/mount since the lookup above is not missed.
+    unless blob.reload.grace_expired?
+      raise Registry::BlobInGracePeriod,
+            "blob '#{blob.digest}' was used within the last #{Blob::GRACE_PERIOD.inspect}; " \
+            "it can be deleted once it has been unused for that long"
+    end
+
     BlobStore.new.delete(blob.digest)
     blob.destroy!
     head :accepted

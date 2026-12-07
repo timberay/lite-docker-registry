@@ -303,6 +303,65 @@ class CleanupOrphanedBlobsJobTest < ActiveJob::TestCase
     assert_equal true, @blob_store.exists?(config_digest), "config blob file must survive GC"
   end
 
+  # delete-auth.DA1 — the candidate is re-read after selection, so a change
+  # made between the selection query and the delete keeps the blob.
+  test "perform keeps a candidate touched after selection" do
+    travel_to Time.zone.local(2026, 12, 7, 12, 0, 0) do
+      blob, digest = old_orphan_blob("touched after selection")
+
+      after_selection(blob) do
+        travel 30.seconds
+        Blob.where(id: blob.id).update_all(updated_at: Time.current)
+      end
+
+      assert Blob.exists?(id: blob.id), "a blob touched after selection must survive GC"
+      assert_equal true, @blob_store.exists?(digest)
+    end
+  end
+
+  test "perform keeps a candidate that gains a layer reference after selection" do
+    blob, digest = old_orphan_blob("layer added after selection")
+
+    after_selection(blob) do
+      manifest = guard_manifest
+      Layer.create!(manifest: manifest, blob: blob, position: 0) # counter stays 0
+    end
+
+    assert Blob.exists?(id: blob.id), "a blob referenced as a layer after selection must survive GC"
+    assert_equal true, @blob_store.exists?(digest)
+  end
+
+  test "perform keeps a candidate that becomes a config blob after selection" do
+    blob, digest = old_orphan_blob("config added after selection")
+
+    after_selection(blob) { guard_manifest(config_digest: digest) }
+
+    assert Blob.exists?(id: blob.id), "a blob referenced as a config after selection must survive GC"
+    assert_equal true, @blob_store.exists?(digest)
+  end
+
+  test "perform keeps a blob touched exactly one hour ago" do
+    travel_to Time.zone.local(2026, 12, 7, 12, 0, 0) do
+      blob, digest = old_orphan_blob("exactly one hour", updated_at: 1.hour.ago)
+
+      CleanupOrphanedBlobsJob.perform_now
+
+      assert Blob.exists?(id: blob.id), "exactly one hour old is still inside the grace"
+      assert_equal true, @blob_store.exists?(digest)
+    end
+  end
+
+  test "perform removes a blob touched one hour and one second ago" do
+    travel_to Time.zone.local(2026, 12, 7, 12, 0, 0) do
+      blob, digest = old_orphan_blob("past one hour", updated_at: 1.hour.ago - 1.second)
+
+      CleanupOrphanedBlobsJob.perform_now
+
+      assert_not Blob.exists?(id: blob.id), "past the grace an unreferenced blob is collected"
+      assert_equal false, @blob_store.exists?(digest)
+    end
+  end
+
   # cleanup_stale_uploads happy-path companion (older than UPLOAD_TTL -> deleted)
   test "perform removes upload dirs idle for more than 24 hours" do
     uuid = SecureRandom.uuid
@@ -445,5 +504,46 @@ class CleanupOrphanedBlobsJobTest < ActiveJob::TestCase
 
     assert_not Dir.exist?(session_dir(upload.uuid))
     assert_not BlobUpload.exists?(upload.id)
+  end
+
+  private
+
+  def old_orphan_blob(content, updated_at: 2.hours.ago)
+    digest = DigestCalculator.compute(content)
+    @blob_store.put(digest, StringIO.new(content))
+    blob = Blob.create!(digest: digest, size: content.bytesize, references_count: 0,
+                        created_at: updated_at, updated_at: updated_at)
+    [ blob, digest ]
+  end
+
+  def guard_manifest(config_digest: nil)
+    repo = Repository.create!(name: "grace-repo-#{SecureRandom.hex(4)}", owner_identity: identities(:tonny_google))
+    manifest = repo.manifests.create!(
+      digest: "sha256:grace-#{SecureRandom.hex(8)}",
+      media_type: "application/vnd.docker.distribution.manifest.v2+json",
+      payload: "{}", size: 2, config_digest: config_digest
+    )
+    repo.tags.create!(name: "keep", manifest: manifest) # keep manifest non-orphan
+    manifest
+  end
+
+  # Runs the job, applying the block once to the target blob after the
+  # selection query yielded it and before the job re-reads it.
+  def after_selection(target)
+    hook = -> { yield }
+    target_id = target.id
+    fired = false
+    original = Blob.instance_method(:reload)
+    owned = original.owner == Blob
+    Blob.define_method(:reload) do |*args|
+      if id == target_id && !fired
+        fired = true
+        hook.call
+      end
+      original.bind_call(self, *args)
+    end
+    CleanupOrphanedBlobsJob.perform_now
+  ensure
+    owned ? Blob.define_method(:reload, original) : Blob.remove_method(:reload)
   end
 end

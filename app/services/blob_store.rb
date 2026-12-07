@@ -2,7 +2,7 @@ class BlobStore
   CHUNK_SIZE = 64 * 1024 # 64KB
 
   # Idle time after which an upload session is reclaimed. Distinct from the
-  # 1-hour grace for published blobs (CleanupOrphanedBlobsJob::RECENT_GRACE).
+  # 1-hour grace for published blobs (Blob::GRACE_PERIOD).
   UPLOAD_TTL = 24.hours
 
   # Prefix of a session directory the cleanup has moved out of its live path.

@@ -10,6 +10,7 @@ module Registry
   class Unsupported < Error; end
   class RangeNotSatisfiable < Error; end
   class BlobReferenced < Error; end
+  class BlobInGracePeriod < Error; end
 
   class TagProtected < Error
     attr_reader :detail
