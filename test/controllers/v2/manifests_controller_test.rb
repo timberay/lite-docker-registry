@@ -1,6 +1,8 @@
 require "test_helper"
 
 class V2::ManifestsControllerTest < ActionDispatch::IntegrationTest
+  include RepositoryRaceHelpers
+
   def config_content
     @config_content ||= File.read(Rails.root.join("test/fixtures/configs/image_config.json"))
   end
@@ -440,5 +442,82 @@ class V2::ManifestsControllerTest < ActionDispatch::IntegrationTest
 
     event = TagEvent.order(:occurred_at).last
     assert_equal identities(:tonny_google).id, event.actor_identity_id
+  end
+
+  # write-path.R2b — first-write race on the manifest PUT entry point. A PUT is
+  # the first write when every referenced blob was already pushed or mounted.
+  test "PUT succeeds for the same pusher after losing the first-write race on model uniqueness" do
+    name = "race-mfst-#{SecureRandom.hex(4)}"
+    Repository.create!(name: name, owner_identity: identities(:tonny_google))
+
+    miss_first_find_by { put_manifest(name, basic_auth_for) }
+
+    assert_response 201
+    repo = Repository.find_by!(name: name)
+    assert_equal 1, Repository.where(name: name).count
+    assert_equal identities(:tonny_google).id, repo.owner_identity_id
+    assert_equal 1, repo.manifests.count
+  end
+
+  test "PUT succeeds for the same pusher after losing the first-write race on the unique index" do
+    name = "race-mfst-#{SecureRandom.hex(4)}"
+    Repository.create!(name: name, owner_identity: identities(:tonny_google))
+
+    miss_first_find_by do
+      raise_on_create(ActiveRecord::RecordNotUnique.new("race")) { put_manifest(name, basic_auth_for) }
+    end
+
+    assert_response 201
+    assert_equal 1, Repository.where(name: name).count
+    assert_equal 1, Repository.find_by!(name: name).manifests.count
+  end
+
+  test "PUT lets a writer member through after the race and keeps the winner as owner" do
+    name = "race-mfst-#{SecureRandom.hex(4)}"
+    winner = Repository.create!(name: name, owner_identity: identities(:carol_google))
+    RepositoryMember.create!(repository: winner, identity: identities(:tonny_google), role: "writer")
+
+    miss_first_find_by { put_manifest(name, basic_auth_for) }
+
+    assert_response 201
+    assert_equal identities(:carol_google).id, winner.reload.owner_identity_id
+  end
+
+  test "PUT denies a non-member who loses the race and keeps the owner" do
+    name = "race-mfst-#{SecureRandom.hex(4)}"
+    winner = Repository.create!(name: name, owner_identity: identities(:tonny_google))
+    carol = basic_auth_for(pat_raw: CAROL_CLI_RAW, email: "carol@timberay.com")
+
+    miss_first_find_by { put_manifest(name, carol) }
+    assert_response 403
+    assert_equal "DENIED", JSON.parse(response.body)["errors"][0]["code"]
+
+    miss_first_find_by do
+      raise_on_create(ActiveRecord::RecordNotUnique.new("race")) { put_manifest(name, carol) }
+    end
+    assert_response 403
+
+    assert_equal identities(:tonny_google).id, winner.reload.owner_identity_id
+    assert_equal 0, winner.manifests.count
+  end
+
+  test "PUT propagates a repository validation failure that is not only name :taken" do
+    name = "race-mfst-#{SecureRandom.hex(4)}"
+    record = Repository.new(name: name)
+    record.errors.add(:name, :taken)
+    record.errors.add(:owner_identity, :blank)
+
+    raise_on_create(ActiveRecord::RecordInvalid.new(record)) { put_manifest(name, basic_auth_for) }
+
+    assert_response 422
+    assert_not Repository.exists?(name: name)
+  end
+
+  private
+
+  def put_manifest(name, auth)
+    put "/v2/#{name}/manifests/v1",
+        params: @manifest_payload,
+        headers: { "CONTENT_TYPE" => "application/vnd.docker.distribution.manifest.v2+json" }.merge(auth)
   end
 end

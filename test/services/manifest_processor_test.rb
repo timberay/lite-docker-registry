@@ -1,6 +1,8 @@
 require "test_helper"
 
 class ManifestProcessorTest < ActiveSupport::TestCase
+  include RepositoryRaceHelpers
+
   def store_dir
     @store_dir ||= Dir.mktmpdir
   end
@@ -391,7 +393,55 @@ class ManifestProcessorTest < ActiveSupport::TestCase
     assert_equal pusher, Repository.find_by!(name: "owner-from-pusher-repo").owner_identity
   end
 
+  # write-path.R2b — the service's repository-creation fallback uses the same
+  # first-write race judgement as the controllers. A direct caller keeps the
+  # call contract (returns the Manifest) and never takes over the winner's
+  # ownership.
+  test "call keeps an existing repository's owner when the caller passes a different owner_identity" do
+    Repository.create!(name: "race-svc", owner_identity: identities(:carol_google))
+
+    result = call_as_tonny("race-svc")
+
+    assert_kind_of Manifest, result
+    assert_equal identities(:carol_google), Repository.find_by!(name: "race-svc").owner_identity
+  end
+
+  test "call returns the manifest on the winner's repository after losing the race on model uniqueness" do
+    winner = Repository.create!(name: "race-svc", owner_identity: identities(:carol_google))
+
+    result = miss_first_find_by { call_as_tonny("race-svc") }
+
+    assert_kind_of Manifest, result
+    assert_equal winner.id, result.repository_id
+    assert_equal identities(:carol_google).id, winner.reload.owner_identity_id
+    assert_equal 1, Repository.where(name: "race-svc").count
+  end
+
+  test "call returns the manifest on the winner's repository after losing the race on the unique index" do
+    winner = Repository.create!(name: "race-svc", owner_identity: identities(:carol_google))
+
+    result = miss_first_find_by do
+      raise_on_create(ActiveRecord::RecordNotUnique.new("race")) { call_as_tonny("race-svc") }
+    end
+
+    assert_kind_of Manifest, result
+    assert_equal winner.id, result.repository_id
+    assert_equal identities(:carol_google).id, winner.reload.owner_identity_id
+  end
+
+  test "call still fails to create a new repository without an owner_identity" do
+    assert_raises(ActiveRecord::RecordInvalid) do
+      processor.call("race-svc", "v1", "application/vnd.docker.distribution.manifest.v2+json", manifest_json, actor: "anonymous")
+    end
+    assert_not Repository.exists?(name: "race-svc")
+  end
+
   private
+
+  def call_as_tonny(repo_name)
+    processor.call(repo_name, "v1", "application/vnd.docker.distribution.manifest.v2+json", manifest_json,
+                   actor: "tonny@timberay.com", owner_identity: identities(:tonny_google))
+  end
 
   def build_different_manifest_json
     new_layer = SecureRandom.random_bytes(512)
