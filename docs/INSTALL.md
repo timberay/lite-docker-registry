@@ -92,6 +92,15 @@ docker compose logs -f caddy      # TLS / proxy logs
 ./install.sh --down               # stop; keeps the data volume
 ```
 
+Docker rotates each service's log (`json-file`, `100m` x `5` files, set in
+`docker-compose.yml`), so each service keeps at most about 500 MB of logs on disk.
+
+### Puma threads and database pool
+
+`RAILS_MAX_THREADS` (default `16`) is the only setting for both the Puma threads
+per worker and the database connection pool, so the two always match. Set it in
+`.env` (Compose) or under `env.clear` in `config/deploy.yml` (Kamal).
+
 ### Transfer timeouts
 
 The image sets Thruster's `HTTP_READ_TIMEOUT=900` and `HTTP_WRITE_TIMEOUT=900`
@@ -130,6 +139,12 @@ and `registry/blobs`. **There is no automatic off-host backup** — set one up
 git pull
 ./install.sh         # rebuilds the image; db:prepare runs on boot (idempotent)
 ```
+
+**Set `PUMA_THREADS` before?** It is no longer read; Puma ignores it and takes
+its thread count from `RAILS_MAX_THREADS` (default 16). Move the value to `RAILS_MAX_THREADS` (`.env` for Compose,
+`env.clear` in `config/deploy.yml` for Kamal), which now sets both the thread
+count and the database pool. Without either variable nothing changes except the
+pool, which grows from 5 to 16 to match the threads.
 
 **Installed before the rename to `lite-docker-registry`?** The project was
 called `open-repo`, so its data sits on the `open-repo_open_repo_storage`
