@@ -11,8 +11,9 @@ class V2::BlobsController < V2::BaseController
 
     # Re-reference for GC: a HEAD/GET on an existing blob signals an in-flight
     # push (docker checks the blob before PUTting the manifest). Bump updated_at
-    # so CleanupOrphanedBlobsJob's grace window keeps it alive. See G5.
-    blob.touch
+    # (at most once per Blob::ACCESS_REFRESH_INTERVAL) so CleanupOrphanedBlobsJob's
+    # grace window keeps it alive. See G5.
+    blob.touch_access!
 
     response.headers["Docker-Content-Digest"] = blob.digest
     response.headers["Content-Length"] = blob.size.to_s
