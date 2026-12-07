@@ -1,6 +1,10 @@
 class BlobStore
   CHUNK_SIZE = 64 * 1024 # 64KB
 
+  # Idle time after which an upload session is reclaimed. Distinct from the
+  # 1-hour grace for published blobs (CleanupOrphanedBlobsJob::RECENT_GRACE).
+  UPLOAD_TTL = 24.hours
+
   # `<algorithm>:<hex>` with the algorithm-specific hex length. Digests become
   # filesystem paths, so anything else (e.g. `sha256:../../x`) is refused.
   DIGEST_FORMAT = /\A(?:sha256:\h{64}|sha512:\h{128})\z/
@@ -107,23 +111,26 @@ class BlobStore
     FileUtils.rm_rf(upload_dir(uuid))
   end
 
-  def cleanup_stale_uploads(max_age: 1.hour)
+  def upload_exists?(uuid)
+    Dir.exist?(upload_dir(uuid))
+  end
+
+  # Removes upload session directories idle for longer than max_age and returns
+  # the uuids whose directories are now gone. Activity is the data file's mtime
+  # (last chunk) or, before any chunk, the time recorded in startedat. A
+  # directory whose activity cannot be determined is left for the operator.
+  # Each candidate is re-checked right before deletion so a chunk that lands
+  # during the scan keeps the session alive.
+  def cleanup_stale_uploads(max_age: UPLOAD_TTL)
     uploads_root = File.join(@root_path, "uploads")
-    return unless Dir.exist?(uploads_root)
+    return [] unless Dir.exist?(uploads_root)
 
-    Dir.each_child(uploads_root) do |uuid|
-      dir = File.join(uploads_root, uuid)
-      startedat_path = File.join(dir, "startedat")
-      next unless File.exist?(startedat_path)
+    candidates = Dir.children(uploads_root).select { |uuid| upload_stale?(uuid, max_age) }
+    candidates.select do |uuid|
+      next false unless upload_stale?(uuid, max_age)
 
-      started_at = begin
-        Time.parse(File.read(startedat_path))
-      rescue ArgumentError, TypeError
-        # Corrupt startedat — leave the dir alone rather than crashing the
-        # daily cron job. Operators can clean it up manually.
-        next
-      end
-      FileUtils.rm_rf(dir) if started_at < max_age.ago
+      FileUtils.rm_rf(upload_dir(uuid))
+      !Dir.exist?(upload_dir(uuid))
     end
   end
 
@@ -131,5 +138,22 @@ class BlobStore
 
   def upload_dir(uuid)
     File.join(@root_path, "uploads", uuid)
+  end
+
+  def upload_stale?(uuid, max_age)
+    activity_at = upload_activity_at(upload_dir(uuid))
+    !activity_at.nil? && activity_at < max_age.ago
+  end
+
+  def upload_activity_at(dir)
+    data_path = File.join(dir, "data")
+    return File.mtime(data_path) if File.exist?(data_path)
+
+    startedat_path = File.join(dir, "startedat")
+    return unless File.exist?(startedat_path)
+
+    Time.iso8601(File.read(startedat_path).strip)
+  rescue ArgumentError
+    nil
   end
 end

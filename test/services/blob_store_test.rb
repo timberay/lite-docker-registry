@@ -113,9 +113,10 @@ class BlobStoreTest < ActiveSupport::TestCase
     store.create_upload(uuid)
     store.append_upload(uuid, StringIO.new("data"))
 
-    # Backdate the startedat file
+    # Backdate both activity sources: the data file's mtime wins when present.
     startedat_path = File.join(storage_dir, "uploads", uuid, "startedat")
     File.write(startedat_path, 2.hours.ago.iso8601)
+    File.utime(2.hours.ago.to_time, 2.hours.ago.to_time, File.join(storage_dir, "uploads", uuid, "data"))
 
     store.cleanup_stale_uploads(max_age: 1.hour)
     assert_equal false, Dir.exist?(File.join(storage_dir, "uploads", uuid))
@@ -195,5 +196,141 @@ class BlobStoreTest < ActiveSupport::TestCase
 
     assert_raises(Registry::DigestMismatch) { store.finalize_upload(uuid, "sha256:#{"0" * 64}") }
     assert_empty Dir.glob(File.join(storage_dir, "blobs", "**", "*.tmp"))
+  end
+
+  # --- R3: 24-hour upload session expiry ---
+
+  def upload_path(uuid, file = nil)
+    File.join(*[ storage_dir, "uploads", uuid, file ].compact)
+  end
+
+  # A session whose activity time is `at`: `data:` sets the data file's mtime,
+  # `started:` writes the startedat file (a Time is written as iso8601).
+  def make_session(data: nil, started: nil)
+    uuid = SecureRandom.uuid
+    FileUtils.mkdir_p(upload_path(uuid))
+    File.write(upload_path(uuid, "startedat"), started.is_a?(String) ? started : started.iso8601) unless started.nil?
+    if data
+      File.write(upload_path(uuid, "data"), "chunk")
+      File.utime(data.to_time, data.to_time, upload_path(uuid, "data"))
+    end
+    uuid
+  end
+
+  test "UPLOAD_TTL is 24 hours and is the cleanup default" do
+    assert_equal 24.hours, BlobStore::UPLOAD_TTL
+    travel_to Time.utc(2026, 12, 7, 12) do
+      stale = make_session(started: 25.hours.ago)
+      fresh = make_session(started: 23.hours.ago)
+
+      assert_equal [ stale ], store.cleanup_stale_uploads
+      assert Dir.exist?(upload_path(fresh))
+    end
+  end
+
+  test "cleanup_stale_uploads keeps an old session that received a recent chunk" do
+    travel_to Time.utc(2026, 12, 7, 12) do
+      uuid = make_session(started: 48.hours.ago, data: 1.minute.ago)
+
+      assert_equal [], store.cleanup_stale_uploads
+      assert Dir.exist?(upload_path(uuid))
+    end
+  end
+
+  test "cleanup_stale_uploads uses the data file mtime over startedat" do
+    travel_to Time.utc(2026, 12, 7, 12) do
+      uuid = make_session(started: 1.minute.ago, data: 25.hours.ago)
+
+      assert_equal [ uuid ], store.cleanup_stale_uploads
+      assert_not Dir.exist?(upload_path(uuid))
+    end
+  end
+
+  test "cleanup_stale_uploads keeps a session exactly 24 hours old and removes one a second older" do
+    travel_to Time.utc(2026, 12, 7, 12) do
+      started_exact = make_session(started: 24.hours.ago)
+      data_exact = make_session(data: 24.hours.ago)
+      started_over = make_session(started: 24.hours.ago - 1.second)
+      data_over = make_session(data: 24.hours.ago - 1.second)
+
+      assert_equal [ data_over, started_over ].sort, store.cleanup_stale_uploads.sort
+      assert Dir.exist?(upload_path(started_exact))
+      assert Dir.exist?(upload_path(data_exact))
+    end
+  end
+
+  test "cleanup_stale_uploads judges a session with no chunks by startedat" do
+    travel_to Time.utc(2026, 12, 7, 12) do
+      uuid = SecureRandom.uuid
+      store.create_upload(uuid)
+      File.write(upload_path(uuid, "startedat"), 25.hours.ago.iso8601)
+
+      assert_equal [ uuid ], store.cleanup_stale_uploads
+    end
+  end
+
+  test "cleanup_stale_uploads keeps sessions whose activity time cannot be determined" do
+    travel_to Time.utc(2026, 12, 7, 12) do
+      missing = make_session
+      corrupt = make_session(started: "not-a-timestamp")
+      empty = make_session(started: "")
+      File.write(File.join(storage_dir, "uploads", "stray-file"), "x")
+
+      assert_equal [], store.cleanup_stale_uploads
+      [ missing, corrupt, empty ].each { |uuid| assert Dir.exist?(upload_path(uuid)) }
+    end
+  end
+
+  test "cleanup_stale_uploads is repeatable" do
+    travel_to Time.utc(2026, 12, 7, 12) do
+      uuid = make_session(started: 25.hours.ago)
+
+      assert_equal [ uuid ], store.cleanup_stale_uploads
+      assert_equal [], store.cleanup_stale_uploads
+    end
+  end
+
+  test "cleanup_stale_uploads returns [] when there is no uploads directory" do
+    assert_equal [], store.cleanup_stale_uploads
+  end
+
+  test "cleanup_stale_uploads re-checks activity right before deleting" do
+    travel_to Time.utc(2026, 12, 7, 12) do
+      uuid = make_session(started: 25.hours.ago)
+      calls = 0
+      # First read (scan) sees a stale session; the re-check sees a chunk that
+      # landed in between.
+      store.define_singleton_method(:upload_activity_at) do |_dir|
+        calls += 1
+        calls == 1 ? 25.hours.ago : Time.current
+      end
+
+      assert_equal [], store.cleanup_stale_uploads
+      assert_equal 2, calls
+      assert Dir.exist?(upload_path(uuid))
+    end
+  end
+
+  test "cleanup_stale_uploads does not report a session whose directory could not be removed" do
+    skip "root ignores directory permissions" if Process.uid.zero?
+
+    travel_to Time.utc(2026, 12, 7, 12) do
+      uuid = make_session(started: 25.hours.ago)
+      uploads_root = File.join(storage_dir, "uploads")
+      File.chmod(0o555, uploads_root)
+
+      assert_equal [], store.cleanup_stale_uploads
+      assert Dir.exist?(upload_path(uuid))
+    ensure
+      File.chmod(0o755, uploads_root) if uploads_root
+    end
+  end
+
+  test "upload_exists? reports whether the session directory is present" do
+    uuid = SecureRandom.uuid
+    assert_not store.upload_exists?(uuid)
+
+    store.create_upload(uuid)
+    assert store.upload_exists?(uuid)
   end
 end
