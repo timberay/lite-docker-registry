@@ -12,9 +12,11 @@ class TagsController < ApplicationController
     # Re-read the tag and judge protection on a freshly loaded repository
     # under the row lock a push takes, in one transaction with the audit row
     # and the delete: a policy change made before the check is honored, and
-    # a failed delete leaves no audit row behind.
+    # a failed delete leaves no audit row behind. The tag is re-read by the id
+    # loaded for this request, so a same-name tag created after it was
+    # deleted is not deleted in its place (the request answers 404).
     @repository.with_fresh_lock do |repository|
-      tag = repository.tags.find_by!(name: @tag.name)
+      tag = repository.tags.find_by!(id: @tag.id)
       repository.enforce_tag_protection!(tag.name)
 
       TagEvent.create!(

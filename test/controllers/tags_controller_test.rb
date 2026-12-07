@@ -70,6 +70,24 @@ class TagsControllerTest < ActionDispatch::IntegrationTest
     assert Tag.exists?(@tag.id), "a tag protected before the check must survive"
   end
 
+  test "DELETE /repositories/:name/tags/:name keeps a same-name tag recreated after the request loaded the tag" do
+    other = @repo.manifests.create!(digest: "sha256:other", media_type: @manifest.media_type, payload: "{}", size: 2)
+    recreated = nil
+    replace = lambda do
+      Tag.find(@tag.id).destroy!
+      recreated = @repo.tags.create!(name: @tag.name, manifest: other)
+    end
+
+    assert_no_difference -> { TagEvent.count } do
+      on_delete_authorization(replace) do
+        delete "/repositories/#{@repo.name}/tags/#{@tag.name}"
+      end
+    end
+
+    assert_response :not_found
+    assert Tag.exists?(recreated.id), "a tag recreated under the same name must not be deleted"
+  end
+
   test "DELETE /repositories/:name/tags/:name rolls back the audit row when the tag deletion fails, and a retry succeeds" do
     on_first_tag_destroy(raise_error: RuntimeError.new("injected failure after the audit row")) do
       assert_raises(RuntimeError) { delete "/repositories/#{@repo.name}/tags/#{@tag.name}" }
