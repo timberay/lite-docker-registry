@@ -30,8 +30,11 @@ class V2::BlobUploadsController < V2::BaseController
     authorize_write!
     upload = find_upload!
     validate_content_range!(upload)
-    blob_store.append_upload(upload.uuid, request.body)
-    upload.update!(byte_offset: blob_store.upload_size(upload.uuid))
+    byte_offset = with_upload_session(upload) do
+      blob_store.append_upload(upload.uuid, request.body)
+      blob_store.upload_size(upload.uuid)
+    end
+    upload.update!(byte_offset: byte_offset)
 
     response.headers["Location"] = upload_url(upload)
     response.headers["Docker-Upload-UUID"] = upload.uuid
@@ -44,11 +47,13 @@ class V2::BlobUploadsController < V2::BaseController
     upload = find_upload!
     digest = params[:digest]
 
-    if request.body.size > 0
-      blob_store.append_upload(upload.uuid, request.body)
-    end
+    with_upload_session(upload) do
+      if request.body.size > 0
+        blob_store.append_upload(upload.uuid, request.body)
+      end
 
-    blob_store.finalize_upload(upload.uuid, digest)
+      blob_store.finalize_upload(upload.uuid, digest)
+    end
 
     confirm_blob!(digest)
 
@@ -96,6 +101,17 @@ class V2::BlobUploadsController < V2::BaseController
     @repository.blob_uploads.find_by!(uuid: params[:uuid])
   rescue ActiveRecord::RecordNotFound
     raise Registry::BlobUploadUnknown, "upload '#{params[:uuid]}' not found"
+  end
+
+  # The stale-upload cleanup can remove a session between find_upload! and the
+  # file I/O. Only that loss (ENOENT with the session directory gone) becomes
+  # BLOB_UPLOAD_UNKNOWN; any other file error propagates unchanged.
+  def with_upload_session(upload)
+    yield
+  rescue Errno::ENOENT
+    raise if blob_store.upload_exists?(upload.uuid)
+
+    raise Registry::BlobUploadUnknown, "upload '#{upload.uuid}' not found"
   end
 
   def handle_start_upload

@@ -363,4 +363,126 @@ class V2::BlobUploadsControllerTest < ActionDispatch::IntegrationTest
     assert_response 422
     assert_not Repository.exists?(name: name)
   end
+
+  # --- R3: an upload session reclaimed between the row lookup and file I/O ---
+
+  def start_upload
+    post "/v2/#{@repo_name}/blobs/uploads", headers: basic_auth_for
+    assert_response 202
+    response.headers["Docker-Upload-UUID"]
+  end
+
+  def session_dir(uuid)
+    File.join(@storage_dir, "uploads", uuid)
+  end
+
+  # Ages the session past BlobStore::UPLOAD_TTL and runs the real cleanup job.
+  def expire_and_clean_up(uuid)
+    stale = 25.hours.ago.to_time
+    File.write(File.join(session_dir(uuid), "startedat"), stale.iso8601)
+    data = File.join(session_dir(uuid), "data")
+    File.utime(stale, stale, data) if File.exist?(data)
+    CleanupOrphanedBlobsJob.perform_now
+  end
+
+  # Runs `on_reach` with the upload uuid right before the controller's first
+  # BlobStore#<method_name> call, i.e. after find_upload! has loaded the row.
+  def intercept_blob_store(method_name, on_reach)
+    original_new = BlobStore.method(:new)
+    reached = false
+    BlobStore.define_singleton_method(:new) do |*args|
+      store = original_new.call(*args)
+      store.define_singleton_method(method_name) do |uuid, *rest|
+        unless reached
+          reached = true
+          on_reach.call(uuid)
+        end
+        super(uuid, *rest)
+      end
+      store
+    end
+    yield
+    assert reached, "BlobStore##{method_name} was never called: the race seam was not reached"
+  ensure
+    BlobStore.singleton_class.send(:remove_method, :new)
+  end
+
+  def assert_blob_upload_unknown
+    assert_response 404
+    assert_equal "BLOB_UPLOAD_UNKNOWN", JSON.parse(response.body)["errors"][0]["code"]
+  end
+
+  test "PATCH returns 404 BLOB_UPLOAD_UNKNOWN when cleanup reclaims the session after the row lookup" do
+    uuid = start_upload
+
+    intercept_blob_store(:append_upload, ->(id) { expire_and_clean_up(id) }) do
+      patch "/v2/#{@repo_name}/blobs/uploads/#{uuid}",
+            params: "chunk",
+            headers: { "CONTENT_TYPE" => "application/octet-stream" }.merge(basic_auth_for)
+    end
+
+    assert_blob_upload_unknown
+    assert_not BlobUpload.exists?(uuid: uuid)
+    assert_not Dir.exist?(session_dir(uuid))
+  end
+
+  test "PUT returns 404 BLOB_UPLOAD_UNKNOWN and stores no blob when cleanup reclaims the session after the row lookup" do
+    uuid = start_upload
+    digest = DigestCalculator.compute("")
+
+    intercept_blob_store(:finalize_upload, ->(id) { expire_and_clean_up(id) }) do
+      put "/v2/#{@repo_name}/blobs/uploads/#{uuid}?digest=#{digest}", headers: basic_auth_for
+    end
+
+    assert_blob_upload_unknown
+    assert_not Blob.exists?(digest: digest)
+    assert_not BlobStore.new(@storage_dir).exists?(digest)
+  end
+
+  test "PATCH completes normally when a cleanup run interleaves with a live session" do
+    uuid = start_upload
+
+    intercept_blob_store(:append_upload, ->(_id) { CleanupOrphanedBlobsJob.perform_now }) do
+      patch "/v2/#{@repo_name}/blobs/uploads/#{uuid}",
+            params: "chunk",
+            headers: { "CONTENT_TYPE" => "application/octet-stream" }.merge(basic_auth_for)
+    end
+
+    assert_response 202
+    assert_equal "0-4", response.headers["Range"]
+  end
+
+  test "every request on a reclaimed upload session returns 404 BLOB_UPLOAD_UNKNOWN" do
+    uuid = start_upload
+    expire_and_clean_up(uuid)
+    url = "/v2/#{@repo_name}/blobs/uploads/#{uuid}"
+
+    get url, headers: basic_auth_for
+    assert_blob_upload_unknown
+
+    patch url, params: "x", headers: { "CONTENT_TYPE" => "application/octet-stream" }.merge(basic_auth_for)
+    assert_blob_upload_unknown
+
+    put "#{url}?digest=#{DigestCalculator.compute("")}", headers: basic_auth_for
+    assert_blob_upload_unknown
+
+    delete url, headers: basic_auth_for
+    assert_blob_upload_unknown
+  end
+
+  test "other file errors during PATCH are not turned into 404" do
+    uuid = start_upload
+    url = "/v2/#{@repo_name}/blobs/uploads/#{uuid}"
+    headers = { "CONTENT_TYPE" => "application/octet-stream" }.merge(basic_auth_for)
+
+    intercept_blob_store(:append_upload, ->(_id) { raise Errno::EACCES, "data" }) do
+      assert_raises(Errno::EACCES) { patch url, params: "x", headers: headers }
+    end
+
+    # ENOENT while the session directory is still present is not a lost session.
+    intercept_blob_store(:append_upload, ->(_id) { raise Errno::ENOENT, "data" }) do
+      assert_raises(Errno::ENOENT) { patch url, params: "x", headers: headers }
+    end
+    assert Dir.exist?(session_dir(uuid))
+  end
 end
