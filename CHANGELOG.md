@@ -1,9 +1,14 @@
 # Changelog
 
 Release notes for each version are published on GitHub Releases. This file
-collects the entries for the next release until it is tagged.
+keeps the entries of each release since `lite-docker-registry-v3.0.0`, newest
+first. Entries for the next release collect under `## Unreleased` until it is
+tagged.
 
-## Unreleased
+## lite-docker-registry-v3.0.0 — 2026-12-10
+
+Upgrading from 2.x: the upgrade actions below are collected as one checklist
+under *Upgrading → From 2.x to 3.0.0* in [docs/INSTALL.md](docs/INSTALL.md).
 
 ### ⚠️ Breaking changes
 
