@@ -10,17 +10,21 @@ REGISTRY_TOKEN=${REGISTRY_TOKEN:?set REGISTRY_TOKEN to a personal access token}
 # are neither overwritten nor removed. The config starts with an empty entry
 # for this registry: with any auth entry present, Docker stores credentials
 # in that file instead of auto-selecting a shared credential helper. The
-# caller's Docker context (selection and definitions) is carried over so the
-# run talks to the same daemon. On any exit, the config is deleted.
+# caller's Docker context (selection and definitions) and CLI plugins are
+# carried over so the run talks to the same daemon with the same builder.
+# On any exit, the config is deleted.
 CALLER_DOCKER_CONFIG=${DOCKER_CONFIG:-$HOME/.docker}
+[[ $CALLER_DOCKER_CONFIG = /* ]] || CALLER_DOCKER_CONFIG=$PWD/$CALLER_DOCKER_CONFIG
 CALLER_CONTEXT=$(docker context show)
 DOCKER_CONFIG=$(mktemp -d)
 export DOCKER_CONFIG
 trap 'rm -rf "$DOCKER_CONFIG"' EXIT
 printf '{"auths":{"%s":{}},"currentContext":"%s"}\n' "$REGISTRY" "$CALLER_CONTEXT" > "$DOCKER_CONFIG/config.json"
-if [ -d "$CALLER_DOCKER_CONFIG/contexts" ]; then
-  ln -s "$CALLER_DOCKER_CONFIG/contexts" "$DOCKER_CONFIG/contexts"
-fi
+for dir in contexts cli-plugins; do
+  if [ -d "$CALLER_DOCKER_CONFIG/$dir" ]; then
+    ln -s "$CALLER_DOCKER_CONFIG/$dir" "$DOCKER_CONFIG/$dir"
+  fi
+done
 
 # curl with the credentials read from a config on a file descriptor, so the
 # token never appears in the process arguments or the output.
