@@ -83,30 +83,7 @@ class V2::ManifestsController < V2::BaseController
     # attached before the check is honored, and a mid-sequence failure must
     # not leak ref counts, leave dangling tag/event rows or a stale size.
     @repository.with_fresh_lock do |repository|
-      manifest = find_manifest!(repository, params[:reference])
-
-      manifest.tags.each { |tag| repository.enforce_tag_protection!(tag.name) }
-
-      manifest.tags.each do |tag|
-        TagEvent.create!(
-          repository: repository,
-          tag_name: tag.name,
-          action: "delete",
-          previous_digest: manifest.digest,
-          actor: current_user.email,
-          actor_identity_id: current_user.primary_identity_id,
-          occurred_at: Time.current
-        )
-      end
-
-      manifest.tags.destroy_all
-
-      manifest.layers.each do |layer|
-        layer.blob.decrement!(:references_count)
-      end
-
-      manifest.destroy!
-      repository.refresh_total_size!
+      delete_manifest!(repository, find_manifest!(repository, params[:reference]))
     end
 
     head :accepted
@@ -117,6 +94,31 @@ class V2::ManifestsController < V2::BaseController
   end
 
   private
+
+  def delete_manifest!(repository, manifest)
+    manifest.tags.each { |tag| repository.enforce_tag_protection!(tag.name) }
+
+    manifest.tags.each do |tag|
+      TagEvent.create!(
+        repository: repository,
+        tag_name: tag.name,
+        action: "delete",
+        previous_digest: manifest.digest,
+        actor: current_user.email,
+        actor_identity_id: current_user.primary_identity_id,
+        occurred_at: Time.current
+      )
+    end
+
+    manifest.tags.destroy_all
+
+    manifest.layers.each do |layer|
+      layer.blob.decrement!(:references_count)
+    end
+
+    manifest.destroy!
+    repository.refresh_total_size!
+  end
 
   def set_repository_for_authz
     @repository = find_repository!
