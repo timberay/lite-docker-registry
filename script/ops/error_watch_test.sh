@@ -1,30 +1,64 @@
 #!/usr/bin/env bash
 # Automated check for script/ops/error_watch.sh against a throwaway production
 # container built from this repository and a local fake webhook receiver.
-# The test raises a real request exception and a real job failure from the
+# The test raises real request exceptions and a real job failure from the
 # outside (no app code change). Needs bash, curl, python3 and docker; nothing
-# leaves 127.0.0.1. Removes its container, image tag and temp files on exit.
+# leaves 127.0.0.1. The image tag and container name are unique to each run,
+# and on exit it removes only the containers, image tag and temp files it
+# created.
 # Usage: script/ops/error_watch_test.sh   (exit 0 = all checks passed)
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 watch="$here/error_watch.sh"
-image=lite-docker-registry-error-watch-test:local
-container=lite-docker-registry-error-watch-test-$$
+run_id=$(date +%s%N)-$$
+image=lite-docker-registry-error-watch-test:$run_id
+container=lite-docker-registry-error-watch-test-$run_id
+# Not created by the test's own run: they must survive its cleanup.
+bystander_tag=lite-docker-registry-error-watch-test:$run_id-bystander
+bystander=lite-docker-registry-error-watch-test-$run_id-bystander
 work=$(mktemp -d)
 receiver_pid=""
+image_built=0
+container_ids=()
+
+cleanup_run() {
+  local id
+  for id in "${container_ids[@]}"; do
+    docker rm -f -v "$id" >/dev/null 2>&1 || true
+  done
+  container_ids=()
+  if [ "$image_built" -eq 1 ]; then
+    docker rmi "$image" >/dev/null 2>&1 || true
+    image_built=0
+  fi
+}
 
 cleanup() {
   if [ -n "$receiver_pid" ]; then
     kill "$receiver_pid" 2>/dev/null || true
     wait "$receiver_pid" 2>/dev/null || true
   fi
-  docker rm -f -v "$container" >/dev/null 2>&1 || true
-  docker rmi "$image" >/dev/null 2>&1 || true
+  cleanup_run
+  docker rm -f -v "$bystander" >/dev/null 2>&1 || true
+  docker rmi "$bystander_tag" >/dev/null 2>&1 || true
   rm -rf "$work"
 }
 trap cleanup EXIT
+
+for name in "$image" "$bystander_tag"; do
+  if docker image inspect "$name" >/dev/null 2>&1; then
+    printf 'image %s already exists; not touching it\n' "$name"
+    exit 1
+  fi
+done
+for name in "$container" "$bystander"; do
+  if docker container inspect "$name" >/dev/null 2>&1; then
+    printf 'container %s already exists; not touching it\n' "$name"
+    exit 1
+  fi
+done
 
 python3 "$here/fake_webhook_receiver.py" "$work/port" "$work/received" &
 receiver_pid=$!
@@ -39,15 +73,6 @@ export NOTIFY_WEBHOOK_FILE="$work/webhook-url"
 export NOTIFY_STATE_DIR="$work/notify"
 export ERROR_WATCH_STATE_DIR="$work/watch"
 printf '%s\n' "$hook_url" >"$NOTIFY_WEBHOOK_FILE"
-
-# Production image and settings, without TLS, the recurring schedule (so no
-# scheduled GC run races the GC age checks) or a master key.
-docker build -q -t "$image" "$repo" >/dev/null
-SECRET_KEY_BASE=$(python3 -c 'import secrets; print(secrets.token_hex(64))') \
-  docker run -d --name "$container" -p 127.0.0.1::80 -e SECRET_KEY_BASE \
-  -e SOLID_QUEUE_IN_PUMA=true -e SOLID_QUEUE_SKIP_RECURRING=true \
-  -e RAILS_FORCE_SSL=false -e RAILS_ASSUME_SSL=false "$image" >/dev/null
-app_url="http://127.0.0.1:$(docker port "$container" 80/tcp | head -n 1 | sed 's/.*://')"
 
 failures=0
 pass() { printf 'ok   - %s\n' "$1"; }
@@ -68,6 +93,20 @@ wait_for() {
   exit 1
 }
 
+# start_container: run the production image under $container and wait for /up.
+# Production settings without TLS, the recurring schedule (so no scheduled GC
+# run races the GC age checks) or a master key.
+start_container() {
+  local id
+  id=$(SECRET_KEY_BASE=$(python3 -c 'import secrets; print(secrets.token_hex(64))') \
+    docker run -d --name "$container" -p 127.0.0.1::80 -e SECRET_KEY_BASE \
+    -e SOLID_QUEUE_IN_PUMA=true -e SOLID_QUEUE_SKIP_RECURRING=true \
+    -e RAILS_FORCE_SSL=false -e RAILS_ASSUME_SSL=false "$image")
+  container_ids+=("$id")
+  app_url="http://127.0.0.1:$(docker port "$container" 80/tcp | head -n 1 | sed 's/.*://')"
+  wait_for "the app to answer /up" curl -fsS -o /dev/null "$app_url/up"
+}
+
 queue_sql() { docker exec "$container" sqlite3 /rails/storage/production_queue.sqlite3 "$1"; }
 app_error_lines() { docker logs "$container" 2>&1 | grep -c '"event":"app_error"' || true; }
 log_line() { docker exec "$container" sh -c 'printf "%s\n" "$1" >/proc/1/fd/1' sh "$1"; }
@@ -77,13 +116,30 @@ failed_job_rows() { queue_sql 'SELECT count(*) FROM solid_queue_failed_execution
 # count_is <n> <counter command...>: the counter prints <n>.
 count_is() { [ "$("${@:2}")" = "$1" ]; }
 
-# run_watch: run the watcher once; sets status, the stdout in $work/stdout and
-# the messages it delivered in $work/new.
+# raise_request_exception <expected app_error lines after>: without the
+# repositories table the catalog request 500s.
+raise_request_exception() {
+  local db=/rails/storage/production.sqlite3
+  if [ "$(docker exec "$container" sqlite3 "$db" "SELECT count(*) FROM sqlite_master WHERE name = 'repositories'")" = 1 ]; then
+    docker exec "$container" sqlite3 "$db" 'ALTER TABLE repositories RENAME TO repositories_error_watch_test'
+  fi
+  local code
+  code=$(curl -s -o /dev/null -w '%{http_code}' "$app_url/v2/_catalog")
+  if [ "$code" = 500 ]; then
+    pass "catalog request fails with 500"
+  else
+    fail "catalog request fails with 500 (got $code)"
+  fi
+  wait_for "the request app_error line" count_is "$1" app_error_lines
+}
+
+# run_watch [container]: run the watcher once (default $container); sets
+# status, the stdout in $work/stdout and the messages it delivered in $work/new.
 run_watch() {
   local before
   before=$(wc -l <"$work/received")
   status=0
-  "$watch" "$container" >"$work/stdout" 2>"$work/stderr" || status=$?
+  "$watch" "${1:-$container}" >"$work/stdout" 2>"$work/stderr" || status=$?
   tail -n +"$((before + 1))" "$work/received" | python3 -c '
 import json, sys
 for line in sys.stdin:
@@ -112,35 +168,60 @@ expect_text() {
   fi
 }
 
-wait_for "the app to answer /up" curl -fsS -o /dev/null "$app_url/up"
+# expect_no_text <description> <check> <substring>
+expect_no_text() {
+  if grep -F "[$2] " "$work/new" | grep -qF -- "$3"; then
+    fail "$1: $(grep -F "[$2] " "$work/new")"
+  else
+    pass "$1"
+  fi
+}
 
-# First run: nothing failed yet, and GC has never finished.
+window_id() { cut -d' ' -f1 "$ERROR_WATCH_STATE_DIR/app-errors.window"; }
+
+docker build -q -t "$image" "$repo" >/dev/null
+image_built=1
+start_container
+
+# An error logged before the watcher's first run.
+raise_request_exception 1
+
+# First run on a container that does not exist: an error, and no record.
+run_watch "$container-missing"
+expect_run "first run on a missing container exits non-zero and sends nothing" 1 ""
+if [ -e "$ERROR_WATCH_STATE_DIR/app-errors.window" ]; then
+  fail "first run on a missing container records no window"
+else
+  pass "first run on a missing container records no window"
+fi
+
+# First run reads the log from the container's start: the earlier error counts.
 run_watch
-expect_run "first run reports errors and job failures ok, GC never run critical" 0 \
-  "[app-errors] OK,[gc-age] CRITICAL,[job-failures] OK"
+expect_run "first run sends the error logged before it, job failures ok, GC never run critical" 0 \
+  "[app-errors] WARNING,[gc-age] CRITICAL,[job-failures] OK"
+expect_text "first run counts the one earlier request exception" app-errors \
+  "1 app_error line(s) in the container log: ActiveRecord::StatementInvalid (application.action_dispatch) x1"
 expect_text "GC with no finished run is named as such" gc-age "no finished"
+if [ "$(window_id)" = "${container_ids[0]}" ]; then
+  pass "the window records the container ID"
+else
+  fail "the window records the container ID: $(cat "$ERROR_WATCH_STATE_DIR/app-errors.window")"
+fi
 
 rails_runner 'CleanupOrphanedBlobsJob.perform_later'
 wait_for "a finished GC run" count_is 1 finished_gc_runs
 run_watch
-expect_run "after a GC run GC is ok" 0 "[gc-age] OK"
+expect_run "after a GC run GC is ok and the earlier error is not counted again" 0 \
+  "[app-errors] OK,[gc-age] OK"
 
-# A real request exception: the repositories table is gone, so the catalog 500s.
-docker exec "$container" sqlite3 /rails/storage/production.sqlite3 'ALTER TABLE repositories RENAME TO repositories_error_watch_test'
-code=$(curl -s -o /dev/null -w '%{http_code}' "$app_url/v2/_catalog")
-if [ "$code" = 500 ]; then
-  pass "catalog request fails with 500"
-else
-  fail "catalog request fails with 500 (got $code)"
-fi
-wait_for "the request app_error line" count_is 1 app_error_lines
 # Lines that are not a whole app_error JSON object must not count.
+raise_request_exception 2
 log_line 'prefix {"event":"app_error","error_class":"FakeError","source":"fake"}'
 log_line '{"event":"app_error","source":"fake"}'
 log_line '{"event":"app_error","error_class":"FakeError"}'
 log_line '{"event":"other","error_class":"FakeError","source":"fake"}'
 log_line '["app_error"]'
-wait_for "the decoy lines" count_is 4 app_error_lines
+wait_for "the decoy lines" count_is 5 app_error_lines
 
 # A failed send keeps the window, so the next run counts the same line again.
 printf '%s\n' "${hook_url%/hook}/fail" >"$NOTIFY_WEBHOOK_FILE"
@@ -150,9 +231,8 @@ printf '%s\n' "$hook_url" >"$NOTIFY_WEBHOOK_FILE"
 
 run_watch
 expect_run "the request exception is sent as an app-errors warning" 0 "[app-errors] WARNING"
-expect_text "the warning counts exactly the one request exception" app-errors "1 app_error line"
-expect_text "the warning names the class and source" app-errors \
-  "ActiveRecord::StatementInvalid (application.action_dispatch) x1"
+expect_text "the warning counts exactly the one new request exception" app-errors \
+  "1 app_error line(s) in the container log: ActiveRecord::StatementInvalid (application.action_dispatch) x1"
 
 run_watch
 expect_run "running again does not count the same line again" 0 "[app-errors] OK"
@@ -161,7 +241,7 @@ expect_text "the rerun reports no new app_error lines" app-errors "no new app_er
 # A real job failure: a job run with an argument its perform does not take.
 rails_runner 'PruneOldEventsJob.perform_later(1)'
 wait_for "the failed job row" count_is 1 failed_job_rows
-wait_for "the job app_error line" count_is 5 app_error_lines
+wait_for "the job app_error line" count_is 6 app_error_lines
 run_watch
 expect_run "the job failure is sent as job-failures and app-errors warnings" 0 \
   "[app-errors] WARNING,[job-failures] WARNING"
@@ -184,12 +264,36 @@ run_watch
 expect_run "GC finished 61 minutes ago is sent as critical" 0 "[gc-age] CRITICAL"
 expect_text "the GC alert gives the age" gc-age "61 minutes ago"
 
-# A container that cannot be read is an error, not an ok.
-container_saved=$container
-container=lite-docker-registry-error-watch-test-missing-$$
-run_watch
+# A container that cannot be read is an error, not an ok, and keeps the window.
+window_before=$(cat "$ERROR_WATCH_STATE_DIR/app-errors.window")
+run_watch "$container-missing"
 expect_run "a missing container exits non-zero and sends nothing" 1 ""
-container=$container_saved
+if [ "$(cat "$ERROR_WATCH_STATE_DIR/app-errors.window")" = "$window_before" ]; then
+  pass "a missing container keeps the window"
+else
+  fail "a missing container keeps the window"
+fi
+
+# Container replaced under the same name (as Compose and Kamal do): the new
+# container is read from its start and the message names the possible gap.
+docker rm -f -v "${container_ids[0]}" >/dev/null
+start_container
+raise_request_exception 1
+run_watch
+expect_run "after a replacement the new container's error is sent" 0 \
+  "[app-errors] WARNING,[job-failures] OK"
+expect_text "the replacement run counts the new container's error from its start" app-errors \
+  "1 app_error line(s) in the container log: ActiveRecord::StatementInvalid (application.action_dispatch) x1"
+expect_text "the replacement message names the possible gap" app-errors \
+  "container replaced, so the previous container's log after $(date -u -d "@$(($(cut -d' ' -f2 <<<"$window_before") / 1000000000))" +%FT%TZ) may not have been collected"
+if [ "$(window_id)" = "${container_ids[1]}" ]; then
+  pass "the window records the new container ID"
+else
+  fail "the window records the new container ID: $(cat "$ERROR_WATCH_STATE_DIR/app-errors.window")"
+fi
+run_watch
+expect_run "the next run on the new container counts nothing again" 0 "[app-errors] OK"
+expect_no_text "the next run on the same container has no replacement note" app-errors "container replaced"
 
 status=0
 "$watch" >/dev/null 2>&1 || status=$?
@@ -197,6 +301,24 @@ if [ "$status" -eq 2 ]; then
   pass "no container argument exits 2"
 else
   fail "no container argument exits 2 (got $status)"
+fi
+
+# Cleanup removes only what this run created: a tag and a container it did
+# not create (here made for the check) stay.
+docker tag "$image" "$bystander_tag"
+docker create --name "$bystander" "$bystander_tag" >/dev/null
+removed_ids=("${container_ids[@]}")
+cleanup_run
+left=0
+for id in "${removed_ids[@]}"; do
+  docker container inspect "$id" >/dev/null 2>&1 && left=1
+done
+docker image inspect "$image" >/dev/null 2>&1 && left=1
+if [ "$left" -eq 0 ] && docker image inspect "$bystander_tag" >/dev/null 2>&1 &&
+  docker container inspect "$bystander" >/dev/null 2>&1; then
+  pass "cleanup removes this run's containers and tag and keeps others"
+else
+  fail "cleanup removes this run's containers and tag and keeps others (own left: $left)"
 fi
 
 if [ "$failures" -ne 0 ]; then

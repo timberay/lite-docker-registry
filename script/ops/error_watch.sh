@@ -18,10 +18,24 @@
 #                 jobs for 1 day): critical when over 1 hour or none, else ok.
 #
 # The log is read in windows: each run reads up to now (docker logs --until)
-# and, once its app-errors result is sent or not needed, records the next
-# nanosecond as the next run's --since, so a line is counted by one run only.
-# A failed read or send keeps the record, so the next run reads that window
-# again. The first run (no record) only starts the record.
+# and, once its app-errors result is sent or not needed, records the container
+# ID and the next nanosecond as the next run's --since, so a line is counted by
+# one run only. A missing container or a failed read or send exits non-zero
+# and keeps the record, so the next run reads that window again. The first run
+# (no record) reads the log from the container's start, errors already logged
+# included. When the container ID differs from the record (the container was
+# replaced), the new container is read from its start and the message says
+# that the previous container's log after the recorded boundary may not have
+# been collected.
+#
+# Limits:
+# - notify.sh sends a state again only when it changes or after 24 hours
+#   (plan 5.1 noise policy). While app-errors stays warning, new errors are
+#   not alerted again until it returns to ok or 24 hours pass; their lines stay
+#   in the container log.
+# - An exception message logged by Rails can itself hold a line that is a
+#   whole app_error JSON object. The log alone gives no way to tell that line
+#   from the subscriber's own line, so it is counted as an app error.
 #
 # Environment:
 #   ERROR_WATCH_STATE_DIR  log window record (default /var/lib/lite-docker-registry/error-watch)
@@ -55,7 +69,7 @@ ns_to_docker() { printf '%s.%s' "${1:0:${#1}-9}" "${1: -9}"; }
 
 umask 077
 mkdir -p "$state_dir"
-since_file="$state_dir/app-errors.since"
+window_file="$state_dir/app-errors.window"
 until_ns=$(date +%s%N)
 
 # --- app-errors: app_error lines in the log window ---------------------------
@@ -74,33 +88,38 @@ for raw in sys.stdin.buffer:
 print(sum(counts.values()))
 print(", ".join("%s x%d" % item for item in counts.most_common()))
 '
-app_errors_read=1
-if [ -r "$since_file" ]; then
-  since_ns=$(cat "$since_file")
-  if ! summary=$(docker logs --since "$(ns_to_docker "$since_ns")" --until "$(ns_to_docker "$until_ns")" \
-    "$container" 2>&1 | python3 -I -c "$parse_app_errors"); then
+if container_id=$(docker inspect --type container --format '{{.Id}}' "$container" 2>/dev/null); then
+  last_id="" last_ns=""
+  if [ -r "$window_file" ]; then
+    read -r last_id last_ns <"$window_file" || true
+  fi
+  since_args=() note=""
+  if [ -n "$last_id" ] && [ "$last_id" = "$container_id" ]; then
+    since_args=(--since "$(ns_to_docker "$last_ns")")
+  elif [ -n "$last_id" ]; then
+    note="; container replaced, so the previous container's log after $(date -u -d "@${last_ns:0:${#last_ns}-9}" +%FT%TZ) may not have been collected"
+  fi
+  if summary=$(docker logs "${since_args[@]}" --until "$(ns_to_docker "$until_ns")" \
+    "$container_id" 2>&1 | python3 -I -c "$parse_app_errors"); then
+    count=${summary%%$'\n'*}
+    sent=0
+    if [ "$count" -gt 0 ]; then
+      notify app-errors warning "$count app_error line(s) in the container log: ${summary#*$'\n'}$note" || sent=$?
+    else
+      notify app-errors ok "no new app_error lines$note" || sent=$?
+    fi
+    if [ "$sent" -eq 0 ]; then
+      printf '%s %s\n' "$container_id" "$((until_ns + 1))" >"$window_file.tmp"
+      mv "$window_file.tmp" "$window_file"
+    else
+      status=1
+    fi
+  else
     echo "error_watch.sh: reading the log of $container failed" >&2
-    app_errors_read=0
-  fi
-else
-  summary=$'0\n'
-fi
-if [ "$app_errors_read" -eq 1 ]; then
-  count=${summary%%$'\n'*}
-  if [ "$count" -gt 0 ]; then
-    sent=0
-    notify app-errors warning "$count app_error line(s) in the container log: ${summary#*$'\n'}" || sent=$?
-  else
-    sent=0
-    notify app-errors ok "no new app_error lines" || sent=$?
-  fi
-  if [ "$sent" -eq 0 ]; then
-    printf '%s\n' "$((until_ns + 1))" >"$since_file.tmp"
-    mv "$since_file.tmp" "$since_file"
-  else
     status=1
   fi
 else
+  echo "error_watch.sh: container not found: $container" >&2
   status=1
 fi
 
