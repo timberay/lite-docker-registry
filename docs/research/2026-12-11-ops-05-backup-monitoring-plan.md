@@ -231,7 +231,17 @@ Kamal 경로도 같은 호스트에서는 kamal-proxy가 80·443을 쓰므로 (A
 
    소유자를 uid 1000으로 맞춘다(`Dockerfile:66`).
 3. 운영과 같은 `master.key`(Compose는 `.env`의 `RAILS_MASTER_KEY`)를 넣는다. 값은 소유자가 넣고 기록에 남기지 않는다.
-4. `SOLID_QUEUE_IN_PUMA`를 뺀 설정으로, 운영에 쓴 커밋의 앱을 띄운다. 띄우기 전에 모든 주입 경로를 합친 결과에 이 변수가 없는지 확인한다. Compose는 `docker compose -p <연습 프로젝트> -f <연습 Compose 파일> config | grep -c SOLID_QUEUE_IN_PUMA`가 `0`이어야 한다(`config` 출력에는 `env_file`의 값까지 펼쳐져 비밀값이 들어 있으므로 전체를 화면에 출력하지 않는다). `docker run`으로 띄우는 경우는 넘기는 `-e`·`--env-file`에 이 변수가 없는지 같은 방식으로 센다. 띄운 직후 검증 전에 `docker exec <연습 컨테이너> printenv SOLID_QUEUE_IN_PUMA`가 아무것도 출력하지 않고 종료 코드 1인지 한 번 더 본다. 부팅 때 `db:prepare`가 돈다(`bin/docker-entrypoint:5`).
+4. `SOLID_QUEUE_IN_PUMA`를 뺀 설정으로, 운영에 쓴 커밋의 앱을 띄운다. 띄우기 전에 모든 주입 경로를 합친 결과에 이 변수가 없는지 확인한다. Compose는 아래처럼 `config`가 성공했는지를 먼저 보고, 성공했을 때만 미검출을 통과로 본다. `config`가 실패해도(Compose 파일이나 `env_file`이 없음) `grep -c`는 `0`을 내기 때문이다. `config` 출력에는 `env_file`의 값까지 펼쳐져 비밀값이 들어 있으므로 변수에만 담고 화면에 출력하지 않는다. 아래를 스크립트 파일로 저장해 `bash`로 실행하고, 종료 코드 0(`PASS`)일 때만 띄운다.
+
+   ```bash
+   out=$(docker compose -p <연습 프로젝트> -f <연습 Compose 파일> config) || { echo CONFIG_FAILED; exit 2; }
+   n=$(printf '%s\n' "$out" | grep -c SOLID_QUEUE_IN_PUMA)
+   if [ "$n" -eq 0 ]; then echo PASS; exit 0; else echo "FAIL count=$n"; exit 1; fi
+   ```
+
+   2026-12-11에 Docker Compose v5.0.0으로 임시 파일에 돌려 본 결과: Compose 파일 없음 → `CONFIG_FAILED`(2), `env_file` 없음 → `CONFIG_FAILED`(2), `.env`에 `SOLID_QUEUE_IN_PUMA=false` → `FAIL count=1`(1), 빈 값 `SOLID_QUEUE_IN_PUMA=` → `FAIL`(1), 변수 없음 → `PASS`(0).
+
+   `docker run`으로 띄우는 경우는 넘기는 `-e`·`--env-file`에 이 변수가 없는지 같은 방식으로 센다. 띄운 직후 검증 전에 `docker exec <연습 컨테이너> printenv SOLID_QUEUE_IN_PUMA`가 아무것도 출력하지 않고 종료 코드 1인지 한 번 더 본다. 부팅 때 `db:prepare`가 돈다(`bin/docker-entrypoint:5`).
 5. 아래 검증을 돌리고 결과와 걸린 시간을 기록한다. 검증이 끝날 때까지 큐는 끈 채로 둔다. Q10에서 백업본 복원을 골랐다면 큐를 켜기 전에 대기·예약·점유 중이던 실행(`solid_queue_ready_executions`·`solid_queue_scheduled_executions`·`solid_queue_claimed_executions`)을 읽어 작업 클래스와 인자를 주 DB 스냅숏 시각과 대조하고, 주 DB에 없는 행을 가리키거나 다시 돌면 안 되는 작업은 지운 뒤 남긴 목록을 기록한다. 실제 재해 복구라면 검증과 이 검토를 마친 뒤 `SOLID_QUEUE_IN_PUMA`를 넣고 다시 띄운다.
 6. 연습 환경(컨테이너·볼륨·내려받은 파일)을 지우고 목록 명령으로 남은 것이 없는지 확인한다.
 
@@ -240,7 +250,7 @@ Kamal 경로도 같은 호스트에서는 kamal-proxy가 80·443을 쓰므로 (A
 | 검증 | 합격 기준 |
 |---|---|
 | 운영 무영향 | 연습 전후 운영 컨테이너 목록·열린 포트가 같고, 연습 중 운영 `https://<운영 호스트>/up`이 `200` |
-| 큐 정지 | 검증이 끝날 때까지 연습 환경에 Solid Queue 프로세스가 없음(`SolidQueue::Process.count` = 0) |
+| 큐 정지 | 검증이 끝날 때까지 연습 중 생긴 Solid Queue 프로세스가 없음: 앱을 띄우기 직전 시각(T_start)을 기록하고, `solid_queue_processes`에 `created_at` 또는 `last_heartbeat_at`이 T_start 이후인 행이 0건. Q10에서 백업본 복원을 고르면 운영 때의 프로세스 행이 함께 복원되므로 행 수 자체(`SolidQueue::Process.count`)로 판정하지 않는다. 빈 DB로 시작했다면 이 기준은 행 0건과 같다 |
 | DB 무결성 | 복구한 3개와 백업본 큐 DB 사본 모두 `PRAGMA integrity_check` = `ok` |
 | 참조 블롭 존재 | 4.3절의 판정 규칙을 그대로 적용: 복구한 주 DB가 참조하는 다이제스트(레이어·config) 전부에 파일이 있음, 형식이 틀린 참조 0건(1단계 기록과 같은 예외만 허용), 참조 추출·파일 목록 읽기 오류 없음 |
 | 블롭 내용 | 각 파일의 다이제스트를 이름의 알고리즘(`sha256:`·`sha512:`)대로 다시 계산해 이름과 같음. 첫 연습은 전수, 두 번째부터는 최근 push분 전수 + 나머지 무작위 표본(표본 수는 Q7) |
