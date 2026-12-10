@@ -7,11 +7,20 @@ REGISTRY_USER=${REGISTRY_USER:?set REGISTRY_USER to the user email}
 REGISTRY_TOKEN=${REGISTRY_TOKEN:?set REGISTRY_TOKEN to a personal access token}
 
 # Log in under a throwaway Docker config so the caller's saved credentials
-# are neither overwritten nor removed; on any exit, log out (clears a
-# credential helper entry if one was used) and delete the config.
+# are neither overwritten nor removed. The config starts with an empty entry
+# for this registry: with any auth entry present, Docker stores credentials
+# in that file instead of auto-selecting a shared credential helper. The
+# caller's Docker context (selection and definitions) is carried over so the
+# run talks to the same daemon. On any exit, the config is deleted.
+CALLER_DOCKER_CONFIG=${DOCKER_CONFIG:-$HOME/.docker}
+CALLER_CONTEXT=$(docker context show)
 DOCKER_CONFIG=$(mktemp -d)
 export DOCKER_CONFIG
-trap 'docker logout "$REGISTRY" >/dev/null 2>&1 || true; rm -rf "$DOCKER_CONFIG"' EXIT
+trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+printf '{"auths":{"%s":{}},"currentContext":"%s"}\n' "$REGISTRY" "$CALLER_CONTEXT" > "$DOCKER_CONFIG/config.json"
+if [ -d "$CALLER_DOCKER_CONFIG/contexts" ]; then
+  ln -s "$CALLER_DOCKER_CONFIG/contexts" "$DOCKER_CONFIG/contexts"
+fi
 
 # curl with the credentials read from a config on a file descriptor, so the
 # token never appears in the process arguments or the output.
