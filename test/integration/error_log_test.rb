@@ -1,73 +1,83 @@
 require "test_helper"
 
-# OPS-05 L4: every exception Rails reports to Rails.error leaves one JSON log
-# line marked "event":"app_error", which the host error watcher (L5) picks out
-# of the container log. These tests also pin that Rails really reports the two
-# paths: an unhandled request exception and a failed Solid Queue job.
+# OPS-05 L4: every unhandled exception Rails reports to Rails.error leaves one
+# standalone JSON log line marked "event":"app_error", which the host error
+# watcher (L5) picks out of the container log. These tests also pin that Rails
+# really reports the two paths: an unhandled request exception and a failed
+# Solid Queue job.
 class ErrorLogTest < ActionDispatch::IntegrationTest
+  PASSWORD = "s3cret-password-value".freeze
+  AUTHORIZATION = ActionController::HttpAuthentication::Basic.encode_credentials("tonny@timberay.com", TokenFixtures::TONNY_CLI_RAW)
+  SECRETS = [ TokenFixtures::TONNY_CLI_RAW, AUTHORIZATION, AUTHORIZATION.split.last, PASSWORD ].freeze
+  SECRET_MESSAGE = "token=#{TokenFixtures::TONNY_CLI_RAW} Authorization: #{AUTHORIZATION} password=#{PASSWORD}".freeze
+
   class FailingJob < ApplicationJob
     def perform
-      raise "job boom"
+      raise "job boom #{SECRET_MESSAGE}"
     end
   end
 
-  PASSWORD = "s3cret-password-value".freeze
-
-  test "an unhandled request exception leaves one app_error line without credentials" do
-    auth = basic_auth_for
-
-    log = capture_log do
+  test "an unhandled request exception leaves one standalone app_error line without credentials" do
+    log = capture_production_log do
       with_production_exception_handling do
-        raise_on_repository_order("request boom") do
-          get "/v2/_catalog", params: { password: PASSWORD }, headers: auth.merge("X-Request-Id" => "req-l4-test")
+        raise_on_repository_order("request boom #{SECRET_MESSAGE}") do
+          get "/v2/_catalog", params: { password: PASSWORD },
+                              headers: { "Authorization" => AUTHORIZATION, "X-Request-Id" => "req-l4-test" }
         end
       end
     end
 
     assert_response :internal_server_error
-    lines = app_error_lines(log)
-    assert_equal 1, lines.size, log
-    entry = JSON.parse(lines.first)
-    assert_equal "RuntimeError", entry["error_class"]
-    assert_equal "request boom", entry["message"]
-    assert_equal "application.action_dispatch", entry["source"]
-    assert_equal "req-l4-test", entry["request_id"]
-    assert_equal false, entry["handled"]
-
-    [ TONNY_CLI_RAW, auth["Authorization"], auth["Authorization"].split.last, PASSWORD ].each do |secret|
-      assert_not_includes lines.first, secret
-    end
+    entry = single_app_error(log)
+    assert_equal(
+      { "event" => "app_error", "error_class" => "RuntimeError", "source" => "application.action_dispatch",
+        "handled" => false, "request_id" => "req-l4-test" },
+      entry
+    )
   end
 
-  test "a failed Solid Queue job leaves one app_error line" do
-    log = capture_log do
+  test "a failed Solid Queue job leaves one standalone app_error line without credentials" do
+    log = capture_production_log do
       # Solid Queue runs a claimed job on a pool thread inside
       # wrap_in_app_executor (SolidQueue::Pool#post). A fresh thread keeps the
-      # test's own executor from swallowing the report.
+      # test's own executor from swallowing the report; the tag puts the
+      # report inside a tagged logging scope.
       runner = Object.new.extend(SolidQueue::AppExecutor)
       Thread.new do
-        runner.wrap_in_app_executor { ActiveJob::Base.execute(FailingJob.new.serialize) }
+        Rails.logger.tagged("job-l4-tag") do
+          runner.wrap_in_app_executor { ActiveJob::Base.execute(FailingJob.new.serialize) }
+        end
       rescue RuntimeError
         nil
       end.join
     end
 
-    lines = app_error_lines(log)
-    assert_equal 1, lines.size, log
-    entry = JSON.parse(lines.first)
-    assert_equal "RuntimeError", entry["error_class"]
-    assert_equal "job boom", entry["message"]
-    assert_equal "application.solid_queue", entry["source"]
-    assert_equal FailingJob.name, entry["job_class"]
+    entry = single_app_error(log)
+    assert_equal(
+      { "event" => "app_error", "error_class" => "RuntimeError", "source" => "application.solid_queue",
+        "handled" => false, "job_class" => FailingJob.name },
+      entry
+    )
+  end
+
+  test "a handled report leaves no app_error line" do
+    log = capture_production_log do
+      Rails.error.handle { raise "handled boom" }
+    end
+
+    assert_empty app_error_lines(log), log
   end
 
   private
 
-  def capture_log
+  # Production logs through a broadcast of ActiveSupport::TaggedLogging with a
+  # request_id tag (config/environments/production.rb). Reproduce that logger
+  # and run the block inside a tag, so a tag prefix would show up in the line.
+  def capture_production_log
     io = StringIO.new
     original = Rails.logger
-    Rails.logger = ActiveSupport::Logger.new(io)
-    yield
+    Rails.logger = ActiveSupport::BroadcastLogger.new(ActiveSupport::TaggedLogging.logger(io))
+    Rails.logger.tagged("req-l4-tag") { yield }
     io.string
   ensure
     Rails.logger = original
@@ -100,5 +110,16 @@ class ErrorLogTest < ActionDispatch::IntegrationTest
 
   def app_error_lines(log)
     log.lines.select { |line| line.include?('"event":"app_error"') }
+  end
+
+  # The line must be the JSON document alone (no tag prefix) and carry none of
+  # the credentials sent with the request or put in the exception message.
+  def single_app_error(log)
+    lines = app_error_lines(log)
+    assert_equal 1, lines.size, log
+    line = lines.first
+    assert line.start_with?("{"), "tag prefix on the line: #{line}"
+    SECRETS.each { |secret| assert_not_includes line, secret }
+    JSON.parse(line)
   end
 end
