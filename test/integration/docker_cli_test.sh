@@ -2,10 +2,25 @@
 set -e
 
 REGISTRY=${REGISTRY:-localhost:3000}
+# Email of an existing user and one of their personal access tokens (oprk_...).
+REGISTRY_USER=${REGISTRY_USER:?set REGISTRY_USER to the user email}
+REGISTRY_TOKEN=${REGISTRY_TOKEN:?set REGISTRY_TOKEN to a personal access token}
+
+# curl with the credentials read from a config on a file descriptor, so the
+# token never appears in the process arguments or the output.
+rcurl() {
+  curl -K <(printf 'user = "%s:%s"\n' "$REGISTRY_USER" "$REGISTRY_TOKEN") "$@"
+}
 
 echo "=== Docker CLI Integration Test ==="
 echo "Registry: $REGISTRY"
 echo ""
+
+# Test 0: Log in (push always needs credentials; pull does too when
+# REGISTRY_ANONYMOUS_PULL=false)
+echo "--- Test 0: docker login ---"
+printf '%s' "$REGISTRY_TOKEN" | docker login "$REGISTRY" -u "$REGISTRY_USER" --password-stdin >/dev/null
+echo "PASS: Login succeeded"
 
 # Test 1: Push an image
 echo "--- Test 1: Build and push image ---"
@@ -27,14 +42,14 @@ echo "PASS: Second tag push succeeded (shared layers mounted)"
 
 # Test 4: Verify catalog
 echo "--- Test 4: Verify catalog ---"
-CATALOG=$(curl -sf http://$REGISTRY/v2/_catalog)
+CATALOG=$(rcurl -sf http://$REGISTRY/v2/_catalog)
 echo "Catalog: $CATALOG"
 echo "$CATALOG" | grep -q "test-image" || { echo "FAIL: test-image not in catalog"; exit 1; }
 echo "PASS: Catalog contains test-image"
 
 # Test 5: Verify tags
 echo "--- Test 5: Verify tags ---"
-TAGS=$(curl -sf http://$REGISTRY/v2/test-image/tags/list)
+TAGS=$(rcurl -sf http://$REGISTRY/v2/test-image/tags/list)
 echo "Tags: $TAGS"
 echo "$TAGS" | grep -q "v1" || { echo "FAIL: v1 not in tags"; exit 1; }
 echo "$TAGS" | grep -q "v2" || { echo "FAIL: v2 not in tags"; exit 1; }
@@ -42,7 +57,7 @@ echo "PASS: Tags list correct"
 
 # Test 6: HEAD manifest
 echo "--- Test 6: HEAD manifest ---"
-HTTP_CODE=$(curl -sf -o /dev/null -w "%{http_code}" -I http://$REGISTRY/v2/test-image/manifests/v1)
+HTTP_CODE=$(rcurl -sf -o /dev/null -w "%{http_code}" -I http://$REGISTRY/v2/test-image/manifests/v1)
 [ "$HTTP_CODE" = "200" ] || { echo "FAIL: HEAD manifest returned $HTTP_CODE"; exit 1; }
 echo "PASS: HEAD manifest returns 200"
 
@@ -52,7 +67,8 @@ echo "PASS: HEAD manifest returns 200"
 
 echo ""
 echo "--- Test P1: enable semver protection on proto-img ---"
-bin/rails runner 'Repository.find_or_create_by!(name: "proto-img").update!(tag_protection_policy: "semver")'
+bin/rails runner 'owner = User.find_by!(email: ENV.fetch("REGISTRY_USER")).primary_identity_id
+Repository.find_or_create_by_name!("proto-img", owner_identity_id: owner).update!(tag_protection_policy: "semver")'
 echo "PASS: policy set"
 
 echo ""
@@ -88,6 +104,7 @@ echo "PASS: protection cleanup done"
 # Cleanup
 echo "--- Cleanup ---"
 docker rmi $REGISTRY/test-image:v1 $REGISTRY/test-image:v2 2>/dev/null || true
+docker logout "$REGISTRY" >/dev/null
 
 echo ""
 echo "=== All Docker CLI integration tests PASSED ==="
