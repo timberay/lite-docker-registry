@@ -1,9 +1,14 @@
 # Changelog
 
 Release notes for each version are published on GitHub Releases. This file
-collects the entries for the next release until it is tagged.
+keeps the entries of each release since `lite-docker-registry-v3.0.0`, newest
+first. Entries for the next release collect under `## Unreleased` until it is
+tagged.
 
-## Unreleased
+## lite-docker-registry-v3.0.0 — 2026-12-10
+
+Upgrading from 2.x: the upgrade actions below are collected as one checklist
+under *Upgrading → From 2.x to 3.0.0* in [docs/INSTALL.md](docs/INSTALL.md).
 
 ### ⚠️ Breaking changes
 
@@ -21,9 +26,10 @@ collects the entries for the next release until it is tagged.
 - **`PUMA_THREADS` is no longer read** — `RAILS_MAX_THREADS` (default `16`) sets both
   the Puma threads and the database pool. Move an existing `PUMA_THREADS` value to
   `RAILS_MAX_THREADS` (see *Upgrading* in [docs/INSTALL.md](docs/INSTALL.md)).
-- **Manifest body and config blob capped at 4 MiB each** — a larger manifest is
-  rejected with `413 MANIFEST_INVALID`, a larger config blob with
-  `400 MANIFEST_INVALID`, before anything is stored. Layer uploads are not capped.
+- **Manifest body and config blob capped at 4 MiB each** — a manifest body over
+  4 MiB is rejected with `413 MANIFEST_INVALID`, and a manifest whose config blob
+  is over 4 MiB with `400 MANIFEST_INVALID`; the manifest is not stored. Layer
+  uploads are not capped.
 - **`DELETE /v2/<repo>/manifests/<tag>` deletes only that tag** — as the OCI
   distribution spec defines tag deletion; it records one `TagEvent` and judges
   only that tag's protection (`409 DENIED`). A digest reference still deletes the
@@ -90,3 +96,20 @@ collects the entries for the next release until it is tagged.
   retention each run in one transaction: reference counts, audit rows, the
   delete and the repository size commit or roll back together. The registry,
   Web UI and retention deletes re-check tag protection inside it.
+- A blob upload `PATCH` or `PUT` whose session the stale-upload cleanup removed
+  mid-request gets `404 BLOB_UPLOAD_UNKNOWN` instead of `500`, and a manifest
+  `DELETE` whose repository was deleted meanwhile gets `404 NAME_UNKNOWN`.
+- Completing an upload that received no data stores a 0-byte blob instead of
+  failing.
+- An unknown tag protection policy in the Web UI repository form gets `422`
+  instead of `500`.
+
+### Security
+
+- Config and layer digests inside a manifest must be `sha256:` + 64 hex or
+  `sha512:` + 128 hex; anything else is rejected with `400 MANIFEST_INVALID`.
+  A crafted digest such as `sha256:../../x` can no longer point the
+  orphaned-blob GC at a file outside the storage root.
+- Finishing a blob upload hashes the bytes while it copies them and stores the
+  blob only when the digest matches, so a concurrent `PATCH` cannot land
+  unverified bytes; an existing blob file is never overwritten.

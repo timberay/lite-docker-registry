@@ -112,6 +112,10 @@ the admin's first sign-in — which must happen **before** the first push). See
 and troubleshooting. For multi-server / zero-downtime deploys, use Kamal — see
 [Deployment](#deployment).
 
+**Upgrading from 2.x?** 3.0.0 has breaking changes. Follow the checklist under
+*Upgrading → From 2.x to 3.0.0* in [docs/INSTALL.md](docs/INSTALL.md); the full
+list of changes is in [CHANGELOG.md](CHANGELOG.md).
+
 ### Development setup
 
 Run the idempotent setup script — it checks the bundle, prepares the database, and starts `bin/dev`:
@@ -469,7 +473,7 @@ Retention is **opt-in** and governed by four environment variables:
 - `RETENTION_MIN_PULL_COUNT` — minimum lifetime pulls to keep (default `5`).
 - `RETENTION_PROTECT_LATEST` — always keep `latest` (default `true`).
 
-A manifest is a candidate for expiration only if **both** `last_pulled_at < threshold` (or NULL) **and** `pull_count < min_pull_count` hold. Of a candidate's tags, only those whose own last push is older than the threshold are deleted: a tag's push time (`tags.pushed_at`) is set when it is created or moved, and refreshed when the same digest is pushed to it again. Tags that existed before the upgrade to this release start at the upgrade time. A tag pushed inside the window is kept even on a manifest with an old pull history.
+A manifest is a candidate for expiration only if **both** `last_pulled_at < threshold` (or NULL) **and** `pull_count < min_pull_count` hold. Of a candidate's tags, only those whose own last push is older than the threshold are deleted: a tag's push time (`tags.pushed_at`) is set when it is created or moved, and refreshed when the same digest is pushed to it again. Tags that existed before the upgrade to 3.0.0 start at the upgrade time. A tag pushed inside the window is kept even on a manifest with an old pull history.
 
 **Interaction with tag protection:** the retention job additionally calls `repository.tag_protected?(tag.name)` and skips protected tags. Retention cannot override explicit protection policies.
 

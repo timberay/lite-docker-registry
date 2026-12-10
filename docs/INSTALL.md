@@ -169,10 +169,22 @@ and `registry/blobs`. **There is no automatic off-host backup** — set one up
 
 ### Upgrading
 
+First read *From 2.x to 3.0.0* below and change any setting it names (for
+example `PUMA_THREADS`). Then upgrade once: a 2.x install runs the commands
+below; a 1.x (`open-repo`) install runs the data copy under *From 1.x*
+instead, which ends with the same `./install.sh`.
+
 ```bash
 git pull
 ./install.sh         # rebuilds the image; db:prepare runs on boot (idempotent)
 ```
+
+#### From 2.x to 3.0.0
+
+3.0.0 is a major release with breaking changes; the full list is in
+[CHANGELOG.md](../CHANGELOG.md). Apply each item that matches your install.
+The database migrations (`tags.pushed_at`, `manifests.untagged_at`, the layer
+index) run on boot with `db:prepare` and need no action.
 
 **Pulled anonymously with `docker pull` before?** `GET /v2/` now always answers
 `401` to a client without credentials ([ADR-0004](decisions/ADR-0004-challenge-registry-ping-for-docker-login.md)). Docker with the legacy
@@ -180,6 +192,14 @@ git pull
 with `REGISTRY_ANONYMOUS_PULL=true`: those users must `docker login` once per
 host. Anonymous HTTP reads (`curl`, the catalog and tag lists) keep working. Update
 any monitor that expects `GET /v2/` → `200` to expect `401`.
+
+**Clients with a stale or revoked token saved?** A request that sends
+credentials is now always verified, so it gets `401` even on an anonymous read
+endpoint instead of being served anonymously. Run `docker login` again with a
+valid token. Removing the saved credentials does not help Docker with the
+legacy image store: an unauthenticated `GET /v2/` returns `401` (see above).
+The other anonymous read endpoints (catalog, tags, manifests, blobs) stay
+allowed without credentials when `REGISTRY_ANONYMOUS_PULL=true`.
 
 **Deleted images with `DELETE /v2/<repo>/manifests/<tag>` before?** That call
 now removes only the named tag ([ADR-0007](decisions/ADR-0007-tag-reference-delete-removes-only-the-tag.md)).
@@ -205,11 +225,10 @@ pages now need a sign-in too ([ADR-0008](decisions/ADR-0008-web-read-pages-follo
 links shared with people who cannot sign in stop working. With `true`
 (default) nothing changes.
 
-**Rolling back below this release?** Once a manifest that lists the same layer
-twice is stored, the layer-index migration cannot be reverted; delete those
-manifests first. The new `tags.pushed_at` and `manifests.untagged_at` columns can
-stay: the earlier release ignores them, and `pushed_at` has a database default
-for the tags it creates.
+**Push manifests or config blobs larger than 4 MiB?** Such a manifest is now
+rejected before it is stored: a manifest body over 4 MiB with
+`413 MANIFEST_INVALID`, a manifest whose config blob is over 4 MiB with
+`400 MANIFEST_INVALID`. Layer uploads are not capped.
 
 **Set `PUMA_THREADS` before?** It is no longer read; Puma ignores it and takes
 its thread count from `RAILS_MAX_THREADS` (default 16). Move the value to `RAILS_MAX_THREADS` (`.env` for Compose,
@@ -217,9 +236,18 @@ its thread count from `RAILS_MAX_THREADS` (default 16). Move the value to `RAILS
 count and the database pool. Without either variable nothing changes except the
 pool, which grows from 5 to 16 to match the threads.
 
+**Rolling back to 2.x?** Once a manifest that lists the same layer
+twice is stored, the layer-index migration cannot be reverted; delete those
+manifests first. The new `tags.pushed_at` and `manifests.untagged_at` columns can
+stay: the earlier release ignores them, and `pushed_at` has a database default
+for the tags it creates.
+
+#### From 1.x (`open-repo`)
+
 **Installed before the rename to `lite-docker-registry`?** The project was
 called `open-repo`, so its data sits on the `open-repo_open_repo_storage`
-volume. Copy it to the new volume once, before the first `./install.sh`:
+volume. After the *From 2.x to 3.0.0* setting checks, copy it to the new
+volume once; this replaces the commands at the top of *Upgrading*:
 
 ```bash
 git pull
