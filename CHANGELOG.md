@@ -29,6 +29,9 @@ collects the entries for the next release until it is tagged.
 
 - Thruster `HTTP_READ_TIMEOUT` and `HTTP_WRITE_TIMEOUT` are set to 900 seconds
   (the Thruster default was 30). The front proxies keep their own limits.
+- Kamal: `config/deploy.yml` sets `proxy.response_timeout: 900`, so kamal-proxy
+  waits up to 900 seconds (was 30) for the app's response headers before it
+  answers `504`.
 - Docker Compose rotates each service's log (`json-file`, `100m` x `5`).
 - V2 write rate limit is keyed on the verified token; requests with missing or
   invalid credentials share the client-address budget.
