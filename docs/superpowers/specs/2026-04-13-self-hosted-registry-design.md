@@ -838,7 +838,7 @@ class EnforceRetentionPolicyJob < ApplicationJob
     # 태그 자신의 마지막 push 시각도 threshold 이전이어야 삭제한다 (ADR-0005)
     stale_manifests.find_each do |manifest|
       manifest.tags.where.not(name: 'latest')
-        .where('tags.updated_at < ?', policy.days_without_pull.days.ago).find_each do |tag|
+        .where('tags.pushed_at < ?', policy.days_without_pull.days.ago).find_each do |tag|
         tag.destroy
         TagEvent.create!(
           repository: manifest.repository,

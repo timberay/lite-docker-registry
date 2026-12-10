@@ -34,24 +34,25 @@ Options considered:
 
 Option 2 (owner decision, 2026-12-10). A tag is deleted by retention only when
 the manifest meets the existing pull criteria **and** the tag's own last push
-time (`tags.updated_at`) is older than `RETENTION_DAYS_WITHOUT_PULL`. The push
-time is set when a tag is created or moved, and `ManifestProcessor` touches the
-tag when the same digest is pushed to it again (no `TagEvent` for that). The job
-re-checks the push time under the repository lock, so a push that lands after
-selection keeps the tag.
+time is older than `RETENTION_DAYS_WITHOUT_PULL`. The push time is a new column,
+`tags.pushed_at` (not null), set when a tag is created, when a push moves it to
+another manifest, and when the same digest is pushed to it again (no `TagEvent`
+and no `updated_at` change for that). `updated_at` keeps its meaning, so the
+repository page's tag order is unchanged. The job re-checks the push time under
+the repository lock, so a push that lands after selection keeps the tag.
+
+The real last push of an existing tag is unknown (earlier releases did not
+record a same-digest re-push), so the migration (`AddPushedAtToTags`) sets
+`pushed_at` to the upgrade time for every existing tag and leaves `created_at`
+and `updated_at` untouched.
 
 ## Consequences
 
 - Positive: a tag pushed inside the window is never deleted by retention,
   whatever its manifest's pull history.
 - Negative: a tag that is re-pushed regularly (for example by CI) is never
-  expired even if nobody pulls it. A re-push now writes the tag row's
-  `updated_at`, and the repository page, which orders tags by `updated_at`,
-  lists a re-pushed tag first.
-- Neutral: no schema change and no operator action. Before this change a
-  same-digest re-push left `updated_at` unchanged, so an existing tag's value can
-  be older than its real last push. A data migration (`RestartTagPushTimes`, run
-  by `db:prepare`) sets every existing tag's `updated_at` to the upgrade time, so
-  retention deletes no existing tag until one full window after the upgrade.
-  Installs with retention off (the default) see no difference beyond that
-  timestamp.
+  expired even if nobody pulls it. Retention deletes no existing tag until one
+  full `RETENTION_DAYS_WITHOUT_PULL` window after the upgrade.
+- Neutral: no operator action; the migration runs on boot with `db:prepare`.
+  Rolling back to an earlier release needs no schema step (the extra column is
+  ignored). Installs with retention off (the default) see no difference.

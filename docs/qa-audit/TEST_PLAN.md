@@ -568,7 +568,7 @@
 
 - **Preconditions**: `RETENTION_ENABLED=true`.
 - **Steps**: run job.
-- **Expected**: for each manifest past threshold, delete each unprotected tag whose own last push (`tags.updated_at`) is also older than the threshold, via TagEvent(action: "delete", actor: "retention-policy"); protected and `latest` tags (when `RETENTION_PROTECT_LATEST=true`) and tags pushed inside the window skipped (ADR-0005).
+- **Expected**: for each manifest past threshold, delete each unprotected tag whose own last push (`tags.pushed_at`) is also older than the threshold, via TagEvent(action: "delete", actor: "retention-policy"); protected and `latest` tags (when `RETENTION_PROTECT_LATEST=true`) and tags pushed inside the window skipped (ADR-0005).
 - **Edge cases**:
   - **e1**: `RETENTION_ENABLED=false` (default) → no-op.
   - **e2**: `RETENTION_ENABLED` lowercase `"true"` vs any other value — case-sensitive string check.
@@ -581,7 +581,8 @@
   - **e9**: concurrent tag delete by user — `manifest.tags.find_each` re-queries safely.
   - **e10**: retention actor string, not Identity instance → TagEvent accepts string.
   - **e11**: new tag pushed onto an old, rarely pulled manifest → the new tag survives; the manifest's old tags are still deleted.
-  - **e12**: old tag re-pushed with the same digest → push time refreshed (no TagEvent), tag survives.
+  - **e12**: old tag re-pushed with the same digest → push time refreshed (no TagEvent, `updated_at` unchanged), tag survives.
+  - **e13**: tag that existed before the upgrade (old `updated_at`) → the migration sets `pushed_at` to the upgrade time; it survives the first run after the upgrade.
 
 ### UC-JOB-003: PruneOldEventsJob
 

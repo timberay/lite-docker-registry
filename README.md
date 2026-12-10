@@ -454,7 +454,7 @@ Managed by Solid Queue. Recurring schedules live in `config/recurring.yml`.
 | Job | Schedule | Purpose |
 |-----|----------|---------|
 | `CleanupOrphanedBlobsJob` | Every 30 min | (1) Delete unreferenced `Blob` rows unused for an hour, re-checking references and the grace on the reloaded row; (2) destroy manifests with no attached tags once they have been untagged for 24 hours (`Manifest::UNTAGGED_GRACE_PERIOD`, counted from `untagged_at`), each in one transaction with its blob ref decrements and the repository size; (3) remove upload sessions idle for 24 hours (`BlobStore::UPLOAD_TTL`), directory and row. |
-| `EnforceRetentionPolicyJob` | Daily 3 AM | Runs only when `RETENTION_ENABLED=true`. Finds manifests where `last_pulled_at < now − RETENTION_DAYS_WITHOUT_PULL` (or NULL) **and** `pull_count < RETENTION_MIN_PULL_COUNT`, and among their tags only those last pushed before the same threshold (`tags.updated_at`). Skips `latest` if `RETENTION_PROTECT_LATEST=true`. Skips any tag where `repository.tag_protected?` is true. Deletes each remaining tag with its `TagEvent(action: "delete", actor: "retention-policy")` in one transaction under the repository lock, re-checking the push time and protection there. |
+| `EnforceRetentionPolicyJob` | Daily 3 AM | Runs only when `RETENTION_ENABLED=true`. Finds manifests where `last_pulled_at < now − RETENTION_DAYS_WITHOUT_PULL` (or NULL) **and** `pull_count < RETENTION_MIN_PULL_COUNT`, and among their tags only those last pushed before the same threshold (`tags.pushed_at`). Skips `latest` if `RETENTION_PROTECT_LATEST=true`. Skips any tag where `repository.tag_protected?` is true. Deletes each remaining tag with its `TagEvent(action: "delete", actor: "retention-policy")` in one transaction under the repository lock, re-checking the push time and protection there. |
 | `PruneOldEventsJob` | Daily 4 AM | Batch-deletes `PullEvent` rows with `occurred_at < 90.days.ago`. |
 | `clear_solid_queue_finished_jobs` | Hourly at :12 | Clears finished Solid Queue jobs in batches. |
 
@@ -469,7 +469,7 @@ Retention is **opt-in** and governed by four environment variables:
 - `RETENTION_MIN_PULL_COUNT` — minimum lifetime pulls to keep (default `5`).
 - `RETENTION_PROTECT_LATEST` — always keep `latest` (default `true`).
 
-A manifest is a candidate for expiration only if **both** `last_pulled_at < threshold` (or NULL) **and** `pull_count < min_pull_count` hold. Of a candidate's tags, only those whose own last push is older than the threshold are deleted: a tag's push time (`updated_at`) is set when it is created or moved, and refreshed when the same digest is pushed to it again. A tag pushed inside the window is kept even on a manifest with an old pull history.
+A manifest is a candidate for expiration only if **both** `last_pulled_at < threshold` (or NULL) **and** `pull_count < min_pull_count` hold. Of a candidate's tags, only those whose own last push is older than the threshold are deleted: a tag's push time (`tags.pushed_at`) is set when it is created or moved, and refreshed when the same digest is pushed to it again. Tags that existed before the upgrade to this release start at the upgrade time. A tag pushed inside the window is kept even on a manifest with an old pull history.
 
 **Interaction with tag protection:** the retention job additionally calls `repository.tag_protected?(tag.name)` and skips protected tags. Retention cannot override explicit protection policies.
 

@@ -176,8 +176,9 @@ upgrade. Expect disk usage to drop later than before after a tag moves.
 last push to be older than `RETENTION_DAYS_WITHOUT_PULL`
 ([ADR-0005](decisions/ADR-0005-retention-judges-each-tag-on-its-push-time.md)).
 Earlier releases did not record a same-digest re-push, so the upgrade migration
-restarts every existing tag's push time at the upgrade: no existing tag is
-expired until one full window after it.
+adds `tags.pushed_at` and sets it to the upgrade time for every existing tag: no
+existing tag is expired until one full window after the upgrade. Tag
+timestamps shown in the Web UI and the tag order are unchanged.
 
 **Run with `REGISTRY_ANONYMOUS_PULL=false`?** The Web UI repository and tag
 pages now need a sign-in too ([ADR-0008](decisions/ADR-0008-web-read-pages-follow-anonymous-pull.md));
