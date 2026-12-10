@@ -128,12 +128,13 @@ run_monitor DISK_WARN_PCT=$((pct + 1)) DISK_CRIT_PCT=$((pct + 2))
 expect "fresh backup again sends ok" "[backup-age] OK" 2
 
 # A missing or malformed record is critical, like no backup at all.
-for bad in missing empty text future; do
+for bad in missing empty text future multiline; do
   case "$bad" in
   missing) rm -f "$BACKUP_LAST_SUCCESS_FILE" ;;
   empty) : >"$BACKUP_LAST_SUCCESS_FILE" ;;
   text) printf '2026-12-11T02:00:00Z\n' >"$BACKUP_LAST_SUCCESS_FILE" ;;
   future) printf '%s\n' $((now + 3600)) >"$BACKUP_LAST_SUCCESS_FILE" ;;
+  multiline) printf '%s\ngarbage\n' "$now" >"$BACKUP_LAST_SUCCESS_FILE" ;;
   esac
   before=$(count "[backup-age] CRITICAL")
   run_monitor DISK_WARN_PCT=$((pct + 1)) DISK_CRIT_PCT=$((pct + 2))
@@ -142,32 +143,68 @@ for bad in missing empty text future; do
   run_monitor DISK_WARN_PCT=$((pct + 1)) DISK_CRIT_PCT=$((pct + 2))
 done
 
-# DB growth: one record per day; the main DB at 2x the previous record warns.
+# DB growth: one record per local calendar date with all 4 DBs (each with -wal);
+# the main DB at 2x the previous date's record warns.
 lines=$(wc -l <"$DB_SIZE_LOG_FILE")
 if [ "$lines" -eq 1 ]; then
-  pass "runs within a day keep one size record"
+  pass "runs on one date keep one size record"
 else
-  fail "runs within a day keep one size record (got $lines)"
+  fail "runs on one date keep one size record (got $lines)"
 fi
-printf '%s %s\n' $((now - 25 * 3600)) 1000 >"$DB_SIZE_LOG_FILE"
+
+# tz_at <hh:mm:ss>: a TZ value whose local time is now <hh:mm:ss>.
+tz_at() {
+  local want off sign=+
+  want=$((10#${1:0:2} * 3600 + 10#${1:3:2} * 60 + 10#${1:6:2}))
+  off=$(($(date +%s) % 86400 - want))
+  if [ "$off" -lt 0 ]; then
+    sign=- off=$((-off))
+  fi
+  printf 'XXX%s%02d:%02d:%02d' "$sign" $((off / 3600)) $((off % 3600 / 60)) $((off % 60))
+}
+# A timer firing at 02:00 yesterday and 01:59 today: 23h59m apart, two dates.
+tz=$(tz_at 01:59:00)
+today=$(TZ=$tz date +%F)
+yesterday=$(TZ=$tz date -d @$(($(date +%s) - 86340)) +%F)
+day_log() { printf '%s production=%s production_cache=%s production_queue=%s production_cable=%s\n' "$@" >"$DB_SIZE_LOG_FILE"; }
+
+day_log "$yesterday" 1000 10 20 30
 truncate -s 1500 "$STORAGE_DIR/production.sqlite3"
 truncate -s 499 "$STORAGE_DIR/production.sqlite3-wal"
-run_monitor DISK_WARN_PCT=$((pct + 1)) DISK_CRIT_PCT=$((pct + 2))
-expect "main DB under 2x in a day stays ok" "[db-growth] WARNING" 0
-if [ "$(tail -n 1 "$DB_SIZE_LOG_FILE" | cut -d' ' -f2)" = 1999 ]; then
-  pass "a day later the size (DB + WAL) is recorded"
+truncate -s 7 "$STORAGE_DIR/production_cache.sqlite3"
+truncate -s 4 "$STORAGE_DIR/production_cache.sqlite3-wal"
+truncate -s 5 "$STORAGE_DIR/production_queue.sqlite3"
+truncate -s 6 "$STORAGE_DIR/production_cable.sqlite3-wal"
+run_monitor TZ="$tz" DISK_WARN_PCT=$((pct + 1)) DISK_CRIT_PCT=$((pct + 2))
+expect "main DB under 2x since the previous date stays ok" "[db-growth] WARNING" 0
+want="$today production=1999 production_cache=11 production_queue=5 production_cable=6"
+if [ "$yesterday" != "$today" ] && [ "$(tail -n 1 "$DB_SIZE_LOG_FILE")" = "$want" ]; then
+  pass "01:59 run 23h59m after a 02:00 record records all 4 DBs (with -wal) for the new date"
 else
-  fail "a day later the size (DB + WAL) is recorded: $(tail -n 1 "$DB_SIZE_LOG_FILE")"
+  fail "01:59 run 23h59m after a 02:00 record records all 4 DBs: $(tail -n 1 "$DB_SIZE_LOG_FILE") (want $want)"
 fi
-printf '%s %s\n' $((now - 25 * 3600)) 1000 >"$DB_SIZE_LOG_FILE"
+run_monitor TZ="$tz" DISK_WARN_PCT=$((pct + 1)) DISK_CRIT_PCT=$((pct + 2))
+lines=$(wc -l <"$DB_SIZE_LOG_FILE")
+if [ "$lines" -eq 2 ]; then
+  pass "a second run on the same date records nothing more"
+else
+  fail "a second run on the same date records nothing more (got $lines lines)"
+fi
+
+day_log "$yesterday" 1000 10 20 30
 truncate -s 1501 "$STORAGE_DIR/production.sqlite3-wal"
-run_monitor DISK_WARN_PCT=$((pct + 1)) DISK_CRIT_PCT=$((pct + 2))
-expect "main DB at 2x in a day sends warning" "[db-growth] WARNING" 1
-run_monitor DISK_WARN_PCT=$((pct + 1)) DISK_CRIT_PCT=$((pct + 2))
-expect "warning holds until the next daily record" "[db-growth] OK" 1
-printf '%s %s\n' $((now - 25 * 3600)) 0 >"$DB_SIZE_LOG_FILE"
-run_monitor DISK_WARN_PCT=$((pct + 1)) DISK_CRIT_PCT=$((pct + 2))
-expect "growth from an empty (0 byte) record is not a warning" "[db-growth] OK" 2
+run_monitor TZ="$tz" DISK_WARN_PCT=$((pct + 1)) DISK_CRIT_PCT=$((pct + 2))
+expect "main DB at 2x since the previous date sends warning" "[db-growth] WARNING" 1
+run_monitor TZ="$tz" DISK_WARN_PCT=$((pct + 1)) DISK_CRIT_PCT=$((pct + 2))
+expect "warning holds for the rest of the date" "[db-growth] OK" 1
+
+day_log "$yesterday" 3001 1 1 1
+truncate -s 1000 "$STORAGE_DIR/production_cache.sqlite3"
+run_monitor TZ="$tz" DISK_WARN_PCT=$((pct + 1)) DISK_CRIT_PCT=$((pct + 2))
+expect "only the main DB doubling warns, not the cache DB" "[db-growth] OK" 2
+day_log "$yesterday" 0 0 0 0
+run_monitor TZ="$tz" DISK_WARN_PCT=$((pct + 1)) DISK_CRIT_PCT=$((pct + 2))
+expect "growth from an empty (0 byte) record is not a warning" "[db-growth] WARNING" 1
 rm -f "$STORAGE_DIR"/production*
 
 # Configuration errors exit 2 and send nothing.
@@ -179,12 +216,38 @@ expect "non-integer DISK_TRANSIENT_GIB exits 2" "[" "$total" 2
 run_monitor STORAGE_DIR="$work/no-such-dir"
 expect "missing storage directory exits 2" "[" "$total" 2
 
+# A failed or non-numeric measurement sends no state for that check and exits 3.
+real_stat=$(command -v stat)
+mkdir -p "$work/df-fails" "$work/df-junk" "$work/stat-fails"
+printf '#!/bin/sh\nexit 1\n' >"$work/df-fails/df"
+printf '#!/bin/sh\necho header\necho fs - - - -%% /\n' >"$work/df-junk/df"
+printf '#!/bin/sh\ncase "$*" in *%%s*) exit 1 ;; esac\nexec %s "$@"\n' "$real_stat" >"$work/stat-fails/stat"
+chmod +x "$work/df-fails/df" "$work/df-junk/df" "$work/stat-fails/stat"
+run_monitor DISK_WARN_PCT="$pct" DISK_CRIT_PCT="$pct"
+crit=$(count "[disk-volume] CRITICAL")
+oks=$(count "[disk-volume] OK")
+for fake in df-fails df-junk stat-fails; do
+  [ "$fake" != stat-fails ] || truncate -s 1 "$STORAGE_DIR/production.sqlite3"
+  run_monitor PATH="$work/$fake:$PATH" DISK_WARN_PCT=$((pct + 1)) DISK_CRIT_PCT=$((pct + 2))
+  expect "$fake: no ok sent for the unmeasured volume" "[disk-volume] OK" "$oks" 3
+done
+expect "the volume stayed critical before the failures" "[disk-volume] CRITICAL" "$crit" 3
+rm -f "$STORAGE_DIR"/production*
+run_monitor DISK_WARN_PCT=$((pct + 1)) DISK_CRIT_PCT=$((pct + 2))
+total=$(wc -l <"$work/received")
+
 # Docker root on another file system: its own check, own need.
 shm_dev=$(stat -c %d /dev/shm 2>/dev/null || echo none)
 if [ "$shm_dev" != none ] && [ "$shm_dev" != "$(stat -c %d "$work")" ]; then
   other_fs=$(mktemp -d /dev/shm/disk-monitor-test.XXXXXX)
   run_monitor DOCKER_ROOT="$other_fs"
   expect "separate Docker root without DOCKER_ROOT_TRANSIENT_GIB exits 2" "[" "$total" 2
+  ln -s "$other_fs" "$work/docker-link"
+  run_monitor DOCKER_ROOT="$work/docker-link"
+  expect "Docker root symlinked to another file system counts as separate" "[" "$total" 2
+  ln -s "$other_fs" "$work/storage-link"
+  run_monitor STORAGE_DIR="$work/storage-link"
+  expect "storage symlinked to another file system counts as separate" "[" "$total" 2
   opct=$(pct_used "$other_fs")
   run_monitor DOCKER_ROOT="$other_fs" DOCKER_ROOT_TRANSIENT_GIB=0 \
     DISK_WARN_PCT=$((opct > pct ? opct + 1 : pct + 1)) DISK_CRIT_PCT=101
@@ -193,7 +256,7 @@ if [ "$shm_dev" != none ] && [ "$shm_dev" != "$(stat -c %d "$work")" ]; then
   run_monitor DOCKER_ROOT="$other_fs" DOCKER_ROOT_TRANSIENT_GIB=$((oavail / 1073741824 + 1)) \
     DISK_WARN_PCT=$((opct > pct ? opct + 1 : pct + 1)) DISK_CRIT_PCT=101
   expect "Docker root below its own need is critical" "[disk-docker-root] CRITICAL" 1
-  expect "the volume stays ok meanwhile" "[disk-volume] CRITICAL" 3
+  expect "the volume stays ok meanwhile" "[disk-volume] CRITICAL" "$crit"
 else
   printf 'skip - Docker root on another file system: /dev/shm is not a separate file system\n'
 fi
