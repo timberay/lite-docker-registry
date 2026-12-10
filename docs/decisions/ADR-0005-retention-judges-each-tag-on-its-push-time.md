@@ -48,6 +48,10 @@ selection keeps the tag.
   expired even if nobody pulls it. A re-push now writes the tag row's
   `updated_at`, and the repository page, which orders tags by `updated_at`,
   lists a re-pushed tag first.
-- Neutral: no schema change and no operator action. Installs with retention off
-  (the default) see no difference. Retention may delete fewer tags than before
-  after the upgrade.
+- Neutral: no schema change and no operator action. Before this change a
+  same-digest re-push left `updated_at` unchanged, so an existing tag's value can
+  be older than its real last push. A data migration (`RestartTagPushTimes`, run
+  by `db:prepare`) sets every existing tag's `updated_at` to the upgrade time, so
+  retention deletes no existing tag until one full window after the upgrade.
+  Installs with retention off (the default) see no difference beyond that
+  timestamp.

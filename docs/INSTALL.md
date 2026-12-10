@@ -172,6 +172,13 @@ migration runs on boot with `db:prepare`; every manifest that is already
 untagged gets the upgrade time, so GC first collects those 24 hours after the
 upgrade. Expect disk usage to drop later than before after a tag moves.
 
+**Run with `RETENTION_ENABLED=true`?** Retention now also needs a tag's own
+last push to be older than `RETENTION_DAYS_WITHOUT_PULL`
+([ADR-0005](decisions/ADR-0005-retention-judges-each-tag-on-its-push-time.md)).
+Earlier releases did not record a same-digest re-push, so the upgrade migration
+restarts every existing tag's push time at the upgrade: no existing tag is
+expired until one full window after it.
+
 **Run with `REGISTRY_ANONYMOUS_PULL=false`?** The Web UI repository and tag
 pages now need a sign-in too ([ADR-0008](decisions/ADR-0008-web-read-pages-follow-anonymous-pull.md));
 links shared with people who cannot sign in stop working. With `true`

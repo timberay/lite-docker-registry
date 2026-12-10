@@ -44,7 +44,10 @@ collects the entries for the next release until it is tagged.
   is deleted only when its own last push is also older than
   `RETENTION_DAYS_WITHOUT_PULL`; re-pushing a tag with the same digest refreshes
   that time ([ADR-0005](docs/decisions/ADR-0005-retention-judges-each-tag-on-its-push-time.md)).
-  **Upgrade action:** none; retention may delete fewer tags than before.
+  **Upgrade action:** none. A migration run on boot by `db:prepare` restarts every
+  existing tag's push time at the upgrade, because earlier same-digest re-pushes
+  were not recorded; retention therefore deletes no existing tag until one full
+  `RETENTION_DAYS_WITHOUT_PULL` window after the upgrade.
 - **Web UI read pages follow `REGISTRY_ANONYMOUS_PULL`** — with `false`, the
   repository list and detail, tag detail and tag history pages redirect anonymous
   visitors to sign in; with `true` (default) they stay public
