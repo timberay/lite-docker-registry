@@ -66,6 +66,11 @@ set_sent_ago() {
 # Transitions: ok -> warning -> critical -> ok, one message each (first run has no record).
 run_expect "first ok sends" 0 1 backup ok "backup finished"
 run_expect "same ok again sends nothing" 0 1 backup ok "backup finished"
+
+# A missing URL file fails even when nothing would be sent.
+mv "$NOTIFY_WEBHOOK_FILE" "$work/webhook-url.saved"
+run_expect "missing URL file fails while the state is unchanged" nonzero 1 backup ok "backup finished"
+mv "$work/webhook-url.saved" "$NOTIFY_WEBHOOK_FILE"
 run_expect "ok -> warning sends" 0 2 backup warning "backup slow"
 run_expect "same warning again sends nothing" 0 2 backup warning "backup slow"
 run_expect "warning -> critical sends" 0 3 backup critical "backup failed"
@@ -83,34 +88,54 @@ run_expect "critical -> ok sends" 0 5 backup ok "backup finished"
 # Each check keeps its own state.
 run_expect "another check sends its own first state" 0 6 disk ok "disk 40% used"
 
-# Message is valid JSON carrying the check, state and the message text unchanged.
-msg=$'quote " backslash \\ tab \t newline\nend'
+# Message is valid JSON carrying the check, state and the message text unchanged,
+# including every kind of control character.
+msg=$'quote " backslash \\ tab \t newline\nCR \r BS \b FF \f SOH \x01 US \x1f DEL \x7f end'
 run_expect "message with special characters sends" 0 7 escape warning "$msg"
 if tail -n 1 "$work/received" | python3 -c '
 import json, sys
 text = json.load(sys.stdin)["text"]
-want = sys.argv[1]
-sys.exit(0 if "escape" in text and "WARNING" in text and want in text else 1)
+sys.exit(0 if text == "[escape] WARNING: " + sys.argv[1] else 1)
 ' "$msg"; then
   pass "body is JSON with check, state and exact message"
 else
   fail "body is JSON with check, state and exact message: $(tail -n 1 "$work/received")"
 fi
 
+# Concurrent runs of one check send once.
+pids=()
+for _ in $(seq 10); do
+  "$notify" concurrent critical "same time" 2>/dev/null &
+  pids+=("$!")
+done
+wait_status=0
+for pid in "${pids[@]}"; do
+  wait "$pid" || wait_status=1
+done
+if [ "$wait_status" -eq 0 ] && [ "$(received)" -eq 8 ] &&
+  [ "$(cut -d' ' -f1 <"$NOTIFY_STATE_DIR/concurrent.state")" = critical ] &&
+  [ -z "$(find "$NOTIFY_STATE_DIR" -name 'concurrent.state.*')" ]; then
+  pass "10 concurrent runs of one check send once (received $(received))"
+else
+  fail "10 concurrent runs of one check send once (status $wait_status, received $(received), want 8)"
+fi
+
 # Errors exit non-zero and do not record the state.
 mv "$NOTIFY_WEBHOOK_FILE" "$work/webhook-url.saved"
-run_expect "missing URL file exits non-zero" nonzero 7 urlcheck warning "x"
+run_expect "missing URL file exits non-zero" nonzero 8 urlcheck warning "x"
 : >"$NOTIFY_WEBHOOK_FILE"
-run_expect "empty URL file exits non-zero" nonzero 7 urlcheck warning "x"
+run_expect "empty URL file exits non-zero" nonzero 8 urlcheck warning "x"
 
 printf 'http://127.0.0.1:%s/fail\n' "$port" >"$NOTIFY_WEBHOOK_FILE"
-run_expect "HTTP 500 from receiver exits non-zero" nonzero 7 urlcheck warning "x"
+run_expect "HTTP 500 from receiver exits non-zero" nonzero 8 urlcheck warning "x"
+printf 'http://127.0.0.1:%s/redirect\n' "$port" >"$NOTIFY_WEBHOOK_FILE"
+run_expect "HTTP 302 from receiver exits non-zero" nonzero 8 urlcheck warning "x"
 
 kill "$receiver_pid"
 wait "$receiver_pid" 2>/dev/null || true
 receiver_pid=""
 printf 'http://127.0.0.1:%s/hook\n' "$port" >"$NOTIFY_WEBHOOK_FILE"
-run_expect "unreachable receiver exits non-zero" nonzero 7 urlcheck warning "x"
+run_expect "unreachable receiver exits non-zero" nonzero 8 urlcheck warning "x"
 if [ -e "$NOTIFY_STATE_DIR/urlcheck.state" ]; then
   fail "failed sends recorded no state"
 else
@@ -124,12 +149,12 @@ for _ in $(seq 50); do
   sleep 0.1
 done
 printf 'http://127.0.0.1:%s/hook\n' "$(cat "$work/port2")" >"$NOTIFY_WEBHOOK_FILE"
-run_expect "after a failed send the same state is retried" 0 8 urlcheck warning "x"
+run_expect "after a failed send the same state is retried" 0 9 urlcheck warning "x"
 
 # Usage errors.
-run_expect "unknown state exits non-zero" nonzero 8 backup broken "x"
-run_expect "check name with a slash exits non-zero" nonzero 8 ../backup ok "x"
-run_expect "missing message exits non-zero" nonzero 8 backup ok
+run_expect "unknown state exits non-zero" nonzero 9 backup broken "x"
+run_expect "check name with a slash exits non-zero" nonzero 9 ../backup ok "x"
+run_expect "missing message exits non-zero" nonzero 9 backup ok
 
 if [ "$failures" -ne 0 ]; then
   printf '%d check(s) failed\n' "$failures"

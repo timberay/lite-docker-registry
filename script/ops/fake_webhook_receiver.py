@@ -6,7 +6,8 @@ Usage: fake_webhook_receiver.py <port-file> <received-file>
 Listens on 127.0.0.1 on a free port and writes that port to <port-file>.
 Each POST body is appended to <received-file> as one line, then answered 200.
 POSTs to a path starting with /fail are not recorded and are answered 500,
-so a test can make a send fail.
+and to /redirect are not recorded and are answered 302, so a test can make a
+send fail.
 """
 
 import http.server
@@ -22,6 +23,9 @@ def main():
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
             if self.path.startswith("/fail"):
                 self.send_response(500)
+            elif self.path.startswith("/redirect"):
+                self.send_response(302)
+                self.send_header("Location", "/hook")
             else:
                 with open(received_file, "ab") as f:
                     f.write(body.replace(b"\n", b" ") + b"\n")
