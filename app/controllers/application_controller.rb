@@ -29,6 +29,16 @@ class ApplicationController < ActionController::Base
     current_user.present?
   end
 
+  # Web read pages (repository list and detail, tag detail and history)
+  # follow REGISTRY_ANONYMOUS_PULL: public when anonymous pull is on, sign-in
+  # required when it is off (AUTH-03). Runs before the record lookup, so an
+  # anonymous visitor cannot tell which repositories exist.
+  def require_sign_in_unless_anonymous_pull!
+    return if Rails.configuration.x.registry.anonymous_pull_enabled
+
+    raise Auth::Unauthenticated unless signed_in?
+  end
+
   def handle_unauthenticated
     redirect_to_sign_in!
   end

@@ -1,4 +1,5 @@
 class TagsController < ApplicationController
+  before_action :require_sign_in_unless_anonymous_pull!, only: [ :show, :history ]
   before_action :set_repository
   before_action :set_tag, only: [ :show, :destroy, :history ]
   before_action :authorize_delete!, only: [ :destroy ]

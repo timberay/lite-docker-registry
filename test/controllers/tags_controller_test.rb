@@ -398,15 +398,14 @@ class TagsControllerTest < ActionDispatch::IntegrationTest
     assert_includes response.body, "#{@repo.name}:#{@tag.name}"
   end
 
-  test "UC-UI-006 GET tag as anonymous still renders even when anonymous_pull_enabled is false (Web UI is independent of V2 flag)" do
-    # Pin behavior: the V2 anonymous_pull_enabled flag does NOT affect Web UI tag pages.
+  test "UC-UI-006 GET tag as anonymous redirects to sign in when anonymous_pull_enabled is false (AUTH-03)" do
+    # Pin behavior: with anonymous pull off, Web UI tag pages require sign-in too.
     Rails.configuration.x.registry.anonymous_pull_enabled = false
     reset!
 
     get "/repositories/#{@repo.name}/tags/#{@tag.name}"
 
-    assert_response :success
-    assert_includes response.body, "#{@repo.name}:#{@tag.name}"
+    assert_redirected_to sign_in_path
   ensure
     Rails.configuration.x.registry.anonymous_pull_enabled = true
   end
