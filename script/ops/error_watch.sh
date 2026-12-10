@@ -24,9 +24,10 @@
 # and keeps the record, so the next run reads that window again. The first run
 # (no record) reads the log from the container's start, errors already logged
 # included. When the container ID differs from the record (the container was
-# replaced), the new container is read from its start and the message says
-# that the previous container's log after the recorded boundary may not have
-# been collected.
+# replaced), the new container is read from its start, and that run sends
+# app-errors as warning even without errors, saying the previous container's
+# log after the recorded boundary may not have been collected; the next run
+# returns to ok, so each deploy that replaces the container sends two alerts.
 #
 # Limits:
 # - notify.sh sends a state again only when it changes or after 24 hours
@@ -105,8 +106,10 @@ if container_id=$(docker inspect --type container --format '{{.Id}}' "$container
     sent=0
     if [ "$count" -gt 0 ]; then
       notify app-errors warning "$count app_error line(s) in the container log: ${summary#*$'\n'}$note" || sent=$?
+    elif [ -n "$note" ]; then
+      notify app-errors warning "no new app_error lines$note" || sent=$?
     else
-      notify app-errors ok "no new app_error lines$note" || sent=$?
+      notify app-errors ok "no new app_error lines" || sent=$?
     fi
     if [ "$sent" -eq 0 ]; then
       printf '%s %s\n' "$container_id" "$((until_ns + 1))" >"$window_file.tmp"

@@ -295,6 +295,18 @@ run_watch
 expect_run "the next run on the new container counts nothing again" 0 "[app-errors] OK"
 expect_no_text "the next run on the same container has no replacement note" app-errors "container replaced"
 
+# A replacement with no errors in the new container is still sent once as a
+# warning, so the possible gap is reported; the next run returns to ok.
+window_before=$(cat "$ERROR_WATCH_STATE_DIR/app-errors.window")
+docker rm -f -v "${container_ids[1]}" >/dev/null
+start_container
+run_watch
+expect_run "a replacement without errors is sent as an app-errors warning" 0 "[app-errors] WARNING"
+expect_text "the error-free replacement message names the possible gap" app-errors \
+  "no new app_error lines; container replaced, so the previous container's log after $(date -u -d "@$(($(cut -d' ' -f2 <<<"$window_before") / 1000000000))" +%FT%TZ) may not have been collected"
+run_watch
+expect_run "the run after an error-free replacement returns to ok" 0 "[app-errors] OK"
+
 status=0
 "$watch" >/dev/null 2>&1 || status=$?
 if [ "$status" -eq 2 ]; then
