@@ -79,7 +79,7 @@ class TagRecoveryTest < ActionDispatch::IntegrationTest
     assert_not_nil digest_after_push,
                    "initial push must echo Docker-Content-Digest"
 
-    # 2) Delete the tag (and its manifest).
+    # 2) Delete the tag (only the tag; the manifest stays, tagless).
     delete "/v2/#{@repo_name}/manifests/#{@tag_name}", headers: @auth
     assert_response 202
 
