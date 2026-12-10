@@ -14,10 +14,15 @@
 #   5. Check the snapshot (plan 4.3 rule): every digest the main DB copy refers
 #      to (layers -> blobs.digest, manifests.config_digest) must be a file in the
 #      snapshot listing (restic ls). It fails on any missing blob, on any
-#      malformed reference not in the exceptions file, and when the reference
-#      query or restic ls fails.
-#   7. On success write the success time and send "ok"; on failure send
+#      malformed reference not in the exceptions file, when the reference query
+#      or restic ls fails, and when the listing lacks the snapshot itself or any
+#      of the 4 DB copies (an empty listing is never "0 missing").
+#   7. On success write the success time, then send "ok"; on failure send
 #      "critical" (check name "backup") through notify.sh next to this script.
+#      A run whose success time cannot be written is a failure and keeps the
+#      previous time. Once the time is written the backup counts as successful
+#      (exit 0) even if the "ok" notice cannot be sent; that send failure is
+#      only reported on stderr.
 #   8. Remove backup-staging (also after a failure).
 # Retention (step 6, restic forget --prune) runs on the target host, not here.
 #
@@ -25,6 +30,11 @@
 # holds one line with the Unix time in seconds (UTC epoch) at which the last
 # successful run finished, e.g. "1765411200". It is replaced atomically and
 # only after a successful run.
+#
+# Only one run at a time: a run holds an exclusive lock (flock) on backup.lock
+# next to the success time file for its whole length. A run that finds the lock
+# taken does not touch the staging folder; it fails and alerts instead of
+# skipping, because an overlapping run means the previous one is stuck or slow.
 #
 # Exceptions file (plan Q7: malformed references recorded in stage 1, allowed
 # only until the SEC-01 clean-up): one JSON object per line,
@@ -41,8 +51,8 @@
 #   NOTIFY_WEBHOOK_FILE, NOTIFY_STATE_DIR  passed to notify.sh
 #
 # Runs as root on the host (it reads the storage volume). Exit status: 0 backup
-# verified; 1 backup failed (alert sent or attempted); 2 usage error.
-# Needs bash, docker, restic, python3 and what notify.sh needs.
+# verified and success time written; 1 backup failed (alert sent or attempted);
+# 2 usage error. Needs bash, docker, restic, flock, python3 and what notify.sh needs.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -57,6 +67,20 @@ if [ "$#" -ne 1 ]; then
 fi
 container=$1
 
+# fail <message>: alert and stop.
+fail() {
+  echo "backup.sh: FAILED: $1" >&2
+  "$here/notify.sh" backup critical "$1" || echo "backup.sh: sending the alert failed" >&2
+  exit 1
+}
+
+# Take the lock before anything that touches the staging folder, so a run that
+# cannot get it leaves the running one alone.
+state_dir=$(dirname "$last_success_file")
+mkdir -p "$state_dir" || fail "creating $state_dir failed"
+exec 9>>"$state_dir/backup.lock" || fail "opening $state_dir/backup.lock failed"
+flock -n 9 || fail "another backup run is still in progress"
+
 work=$(mktemp -d)
 cleanup() {
   docker exec "$container" rm -rf "$staging" ||
@@ -64,13 +88,6 @@ cleanup() {
   rm -rf "$work"
 }
 trap cleanup EXIT
-
-# fail <message>: alert and stop.
-fail() {
-  echo "backup.sh: FAILED: $1" >&2
-  "$here/notify.sh" backup critical "$1" || echo "backup.sh: sending the alert failed" >&2
-  exit 1
-}
 
 storage=$(docker inspect -f \
   '{{range .Mounts}}{{if eq .Destination "/rails/storage"}}{{.Source}}{{end}}{{end}}' \
@@ -124,13 +141,13 @@ restic ls --json "$snapshot" >"$work/ls.json" ||
   fail "restic ls of snapshot $snapshot failed"
 exceptions=/dev/null
 if [ -e "$exceptions_file" ]; then exceptions=$exceptions_file; fi
-verdict=$(python3 -I - "$work/refs" "$work/ls.json" "$exceptions" <<'PY'
+verdict=$(python3 -I - "$snapshot" "$work/refs" "$work/ls.json" "$exceptions" "${dbs[@]}" <<'PY'
 import json, re, sys
 
 # Same as BlobStore::DIGEST_FORMAT (app/services/blob_store.rb).
 DIGEST = re.compile(r"\A(?:sha256:[0-9a-fA-F]{64}|sha512:[0-9a-fA-F]{128})\Z")
 BLOB_PATH = re.compile(r"\A/registry/blobs/(sha256|sha512)/([0-9a-fA-F]{2})/([0-9a-fA-F]+)\Z")
-refs_path, ls_path, exceptions_path = sys.argv[1:]
+snapshot, refs_path, ls_path, exceptions_path, *dbs = sys.argv[1:]
 
 def text(h):
     return bytes.fromhex(h).decode("utf-8", "surrogateescape")
@@ -141,13 +158,25 @@ for line in open(refs_path):
     refs.add((repo, manifest, ref))
 
 stored = set()
+listed_snapshot = False
+files = set()
 for line in open(ls_path):
     node = json.loads(line)
+    if node.get("struct_type") == "snapshot" and node.get("id") == snapshot:
+        listed_snapshot = True
     if node.get("struct_type") != "node" or node.get("type") != "file":
         continue
+    files.add(node["path"])
     m = BLOB_PATH.match(node["path"])
     if m and m.group(3).startswith(m.group(2)):
         stored.add(f"{m.group(1)}:{m.group(3)}")
+
+absent = [f"/backup-staging/{db}.sqlite3" for db in dbs
+          if f"/backup-staging/{db}.sqlite3" not in files]
+if not listed_snapshot or absent:
+    print("snapshot listing is incomplete: "
+          + ("snapshot entry missing" if not listed_snapshot else "no " + ", ".join(absent)))
+    sys.exit(1)
 
 excused = set()
 for n, line in enumerate(open(exceptions_path, encoding="utf-8", errors="surrogateescape"), 1):
@@ -177,11 +206,11 @@ PY
 echo "$verdict"
 
 # 7.
-mkdir -p "$(dirname "$last_success_file")"
-tmp=$(mktemp "$last_success_file.XXXXXX")
-date +%s >"$tmp"
-mv "$tmp" "$last_success_file"
-"$here/notify.sh" backup ok "snapshot $snapshot verified ($(head -n 1 <<<"$verdict"))" || {
-  echo "backup.sh: backup verified but sending the ok notice failed" >&2
-  exit 1
+tmp=$(mktemp "$last_success_file.XXXXXX") ||
+  fail "snapshot $snapshot verified but writing the success time failed"
+{ date +%s >"$tmp" && mv "$tmp" "$last_success_file"; } || {
+  rm -f "$tmp"
+  fail "snapshot $snapshot verified but writing the success time failed"
 }
+"$here/notify.sh" backup ok "snapshot $snapshot verified ($(head -n 1 <<<"$verdict"))" ||
+  echo "backup.sh: backup verified but sending the ok notice failed" >&2

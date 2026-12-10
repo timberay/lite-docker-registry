@@ -1,21 +1,24 @@
 #!/usr/bin/env bash
 # Automated check for script/ops/backup.sh (OPS-05 L2) on local resources only:
-# an app container from docker-compose.yml (project ldr-backup-test, storage on a
-# temporary bind mount instead of the named volume, no .env), a local restic REST
-# server in --append-only mode, and the local fake webhook receiver.
+# an app container from docker-compose.yml (a Compose project named
+# ldr-backup-test-<random> per run, storage on a temporary bind mount instead of
+# the named volume, no .env), a local restic REST server in --append-only mode
+# (container ldr-backup-test-<random>-rest), and the local fake webhook receiver.
 # Needs docker (Compose 2.24 or later), restic, sqlite3, python3, curl and flock.
-# Removes every container, network, volume and temporary file it made.
+# Removes only the containers, networks, volumes, built image and temporary files
+# this run made.
 # Usage: script/ops/backup_test.sh   (exit 0 = all checks passed)
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 backup="$here/backup.sh"
-project=ldr-backup-test
-rest_name=ldr-backup-test-rest
+run_id=$(python3 -I -c 'import secrets; print(secrets.token_hex(4))')
+project=ldr-backup-test-$run_id
+rest_name=$project-rest
 rest_image=restic/rest-server:0.14.0
 work=$(mktemp -d)
-receiver_pid=""
+receiver_pid="" rest_id="" compose_started=""
 
 compose() {
   REGISTRY_HOST=localhost docker compose -p "$project" \
@@ -27,10 +30,13 @@ cleanup() {
     kill "$receiver_pid" 2>/dev/null || true
     wait "$receiver_pid" 2>/dev/null || true
   fi
-  if [ -e "$work/compose.override.yml" ]; then
-    compose down -v --remove-orphans >/dev/null 2>&1 || true
+  if [ -n "$compose_started" ]; then
+    compose down -v --rmi local --remove-orphans >/dev/null 2>&1 || true
   fi
-  docker rm -f "$rest_name" >/dev/null 2>&1 || true
+  if [ -n "$rest_id" ]; then
+    docker rm -f "$rest_id" >/dev/null 2>&1 || true
+  fi
+  chmod -R u+w "$work" 2>/dev/null || true
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -56,10 +62,10 @@ printf 'http://127.0.0.1:%s/hook\n' "$(cat "$work/port")" >"$NOTIFY_WEBHOOK_FILE
 
 # --- Local restic REST server, append-only, and the repository ---
 mkdir -p "$work/rest-data"
-docker run -d --name "$rest_name" --user "$(id -u):$(id -g)" \
+rest_id=$(docker run -d --name "$rest_name" --user "$(id -u):$(id -g)" \
   -e DISABLE_AUTHENTICATION=1 -e OPTIONS=--append-only \
-  -v "$work/rest-data:/data" -p 127.0.0.1::8000 "$rest_image" >/dev/null
-rest_port=$(docker port "$rest_name" 8000/tcp | head -n 1 | sed 's/.*://')
+  -v "$work/rest-data:/data" -p 127.0.0.1::8000 "$rest_image")
+rest_port=$(docker port "$rest_id" 8000/tcp | head -n 1 | sed 's/.*://')
 python3 -I -c 'import secrets; print(secrets.token_hex(32))' >"$work/restic-password"
 export RESTIC_REPOSITORY="rest:http://127.0.0.1:$rest_port/"
 export RESTIC_PASSWORD_FILE="$work/restic-password"
@@ -82,11 +88,13 @@ services:
     volumes: !override
       - $work/storage:/rails/storage
 EOF
+compose_started=1
 compose up -d --build --wait app >/dev/null 2>&1
 container=$(compose ps -q app)
 
 export BACKUP_EXCEPTIONS_FILE="$work/malformed-refs"
-export BACKUP_LAST_SUCCESS_FILE="$work/backup-last-success"
+mkdir -p "$work/backup-state"
+export BACKUP_LAST_SUCCESS_FILE="$work/backup-state/backup-last-success"
 
 # Seed one image: config + 2 layers, each blob file stored through BlobStore,
 # plus a pending *.tmp file and an upload session that must stay out of the backup.
@@ -248,6 +256,113 @@ exec "$real_restic" "\$@"
 EOF
 chmod +x "$work/shim/restic"
 run_backup "failing restic ls fails" nonzero "$work/shim"
+
+# 6. restic ls succeeds but its listing is empty, or lacks one DB copy.
+mkdir -p "$work/shim-empty" "$work/shim-nodb"
+cat >"$work/shim-empty/restic" <<EOF
+#!/usr/bin/env bash
+if [ "\$1" = ls ]; then exit 0; fi
+exec "$real_restic" "\$@"
+EOF
+cat >"$work/shim-nodb/restic" <<EOF
+#!/usr/bin/env bash
+set -o pipefail
+if [ "\$1" = ls ]; then
+  "$real_restic" "\$@" | grep -v '"path":"/backup-staging/production.sqlite3"'
+  exit
+fi
+exec "$real_restic" "\$@"
+EOF
+chmod +x "$work/shim-empty/restic" "$work/shim-nodb/restic"
+run_backup "empty restic ls listing fails" nonzero "$work/shim-empty"
+if grep -q "snapshot listing is incomplete" "$work/out"; then
+  pass "empty listing is reported as incomplete, not as missing blobs"
+else
+  fail "empty listing is reported as incomplete, not as missing blobs"
+fi
+run_backup "restic ls listing without the main DB copy fails" nonzero "$work/shim-nodb"
+if grep -q "no /backup-staging/production.sqlite3" "$work/out"; then
+  pass "listing without the main DB copy is reported"
+else
+  fail "listing without the main DB copy is reported"
+fi
+
+# 7. A second run while one is in progress fails with an alert and leaves the
+# running one's staging folder alone; the running one still succeeds.
+mkdir -p "$work/shim-slow"
+cat >"$work/shim-slow/restic" <<EOF
+#!/usr/bin/env bash
+if [ "\$1" = backup ]; then
+  touch "$work/slow-started"
+  sleep 5
+fi
+exec "$real_restic" "\$@"
+EOF
+chmod +x "$work/shim-slow/restic"
+rm -rf "$NOTIFY_STATE_DIR"
+before_count=$(received)
+before_success=$(last_success)
+PATH="$work/shim-slow:$PATH" "$backup" "$container" >"$work/out.first" 2>&1 &
+first_pid=$!
+for _ in $(seq 100); do
+  [ -e "$work/slow-started" ] && break
+  sleep 0.1
+done
+second_status=0
+"$backup" "$container" >"$work/out" 2>&1 || second_status=$?
+second_alert=$(tail -n 1 "$work/received")
+second_count=$(received)
+staging_kept=no
+if [ -e "$work/storage/backup-staging/production.sqlite3" ]; then staging_kept=yes; fi
+first_status=0
+wait "$first_pid" || first_status=$?
+if [ "$second_status" -eq 1 ] && grep -q "another backup run is still in progress" "$work/out" &&
+  [ "$second_count" -eq $((before_count + 1)) ] && [[ "$second_alert" == *"[backup] CRITICAL:"* ]]; then
+  pass "second concurrent run fails with one CRITICAL alert"
+else
+  fail "second concurrent run fails with one CRITICAL alert (exit $second_status, alert: $second_alert)"
+  sed 's/^/       /' "$work/out"
+fi
+if [ "$staging_kept" = yes ]; then
+  pass "second concurrent run leaves the running staging folder"
+else
+  fail "second concurrent run leaves the running staging folder"
+fi
+if [ "$first_status" -eq 0 ] && [ "$(received)" -eq $((before_count + 2)) ] &&
+  [[ "$(tail -n 1 "$work/received")" == *"[backup] OK:"* ]] &&
+  [ "$(last_success)" != "$before_success" ]; then
+  pass "first concurrent run still succeeds"
+else
+  fail "first concurrent run still succeeds (exit $first_status)"
+  sed 's/^/       /' "$work/out.first"
+fi
+
+# 8. The success time cannot be written: failure, alert, previous time kept.
+chmod a-w "$work/backup-state"
+run_backup "success time that cannot be written fails" nonzero
+chmod u+w "$work/backup-state"
+if grep -q "writing the success time failed" "$work/out"; then
+  pass "success time write failure is reported"
+else
+  fail "success time write failure is reported"
+fi
+
+# 9. The ok notice cannot be sent: the backup still counts as successful.
+good_url=$(cat "$NOTIFY_WEBHOOK_FILE")
+printf 'http://127.0.0.1:%s/fail\n' "$(cat "$work/port")" >"$NOTIFY_WEBHOOK_FILE"
+rm -rf "$NOTIFY_STATE_DIR"
+before_count=$(received)
+before_success=$(last_success)
+status=0
+"$backup" "$container" >"$work/out" 2>&1 || status=$?
+printf '%s\n' "$good_url" >"$NOTIFY_WEBHOOK_FILE"
+if [ "$status" -eq 0 ] && [ "$(received)" -eq "$before_count" ] &&
+  [ "$(last_success)" != "$before_success" ] && grep -q "sending the ok notice failed" "$work/out"; then
+  pass "failed ok notice keeps exit 0 and the new success time"
+else
+  fail "failed ok notice keeps exit 0 and the new success time (exit $status, success '$(last_success)')"
+  sed 's/^/       /' "$work/out"
+fi
 
 if [ "$failures" -ne 0 ]; then
   printf '%d check(s) failed\n' "$failures"
