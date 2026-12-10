@@ -90,3 +90,20 @@ collects the entries for the next release until it is tagged.
   retention each run in one transaction: reference counts, audit rows, the
   delete and the repository size commit or roll back together. The registry,
   Web UI and retention deletes re-check tag protection inside it.
+- A blob upload `PATCH` or `PUT` whose session the stale-upload cleanup removed
+  mid-request gets `404 BLOB_UPLOAD_UNKNOWN` instead of `500`, and a manifest
+  `DELETE` whose repository was deleted meanwhile gets `404 NAME_UNKNOWN`.
+- Completing an upload that received no data stores a 0-byte blob instead of
+  failing.
+- An unknown tag protection policy in the Web UI repository form gets `422`
+  instead of `500`.
+
+### Security
+
+- Config and layer digests inside a manifest must be `sha256:` + 64 hex or
+  `sha512:` + 128 hex; anything else is rejected with `400 MANIFEST_INVALID`.
+  A crafted digest such as `sha256:../../x` can no longer point the
+  orphaned-blob GC at a file outside the storage root.
+- Finishing a blob upload hashes the bytes while it copies them and stores the
+  blob only when the digest matches, so a concurrent `PATCH` cannot land
+  unverified bytes; an existing blob file is never overwritten.
