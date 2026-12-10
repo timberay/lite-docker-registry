@@ -340,7 +340,7 @@ H3의 나머지 제안인 "여유 공간이 모자라면 업로드를 507로 거
 
 | 대상 | 최소안의 수집 방법 |
 |---|---|
-| 요청 처리 중 처리되지 않은 예외(500) | Rails의 오류 보고 인터페이스(`Rails.error.subscribe`)에 구독자를 하나 두어 처리되지 않은 예외마다 예외 클래스·요청 ID(작업은 작업 클래스)를 `"event":"app_error"`가 붙은 한 줄 구조화 로그로 남긴다(`config/initializers/error_log.rb`). 예외 메시지는 자유 문장이라 비밀값이 섞일 수 있어 넣지 않는다. 메시지가 필요하면 요청은 같은 요청 ID 태그가 붙은 기존 Rails 로그 줄에서 찾고(운영 설정 로컬 실행으로 확인, 2026-12-11), 작업은 `solid_queue_failed_executions.error`의 JSON(예외 클래스·메시지·백트레이스, `solid_queue-1.3.1/app/models/solid_queue/failed_execution.rb:38-50`)에서 찾는다. Rails 8.1이 요청과 작업의 처리되지 않은 예외를 이 인터페이스로 보고함은 시험으로 확인했다(8.1절) |
+| 요청 처리 중 처리되지 않은 예외(500) | Rails의 오류 보고 인터페이스(`Rails.error.subscribe`)에 구독자를 하나 두어 처리되지 않은 예외마다 예외 클래스·요청 ID(작업은 작업 클래스)를 `"event":"app_error"`가 붙은 한 줄 구조화 로그로 남긴다(`config/initializers/error_log.rb`). 요청 ID는 컨트롤러 안에서 난 예외에만 남는다. 컨트롤러 전 미들웨어 단계의 예외는 클래스·`source`만 남으므로 컨테이너 로그의 시각으로 Rails 로그와 맞춘다. 예외 메시지는 자유 문장이라 비밀값이 섞일 수 있어 넣지 않는다. 메시지가 필요하면 요청은 같은 요청 ID 태그가 붙은 기존 Rails 로그 줄에서 찾고(운영 설정 로컬 실행으로 확인, 2026-12-11), 작업은 `solid_queue_failed_executions.error`의 JSON(예외 클래스·메시지·백트레이스, `solid_queue-1.3.1/app/models/solid_queue/failed_execution.rb:38-50`)에서 찾는다. Rails 8.1이 요청과 작업의 처리되지 않은 예외를 이 인터페이스로 보고함은 시험으로 확인했다(8.1절) |
 | 작업 실패 | 호스트 스크립트가 주기적으로 `solid_queue_failed_executions`의 행 수와 최근 실패의 작업 클래스를 읽는다(읽기 전용) |
 | 반복 작업이 아예 안 도는 경우 | 실패 기록이 남지 않으므로 별도로 본다. GC(`cleanup_orphaned_blobs`)의 마지막 실행 시각이 1시간보다 오래되면 알린다(B17의 확인 항목을 감시로 바꾼 것, `docs/PRE_SERVER_REGISTRATION_TODO.md:424-443`) |
 
