@@ -54,5 +54,10 @@ and `updated_at` untouched.
   expired even if nobody pulls it. Retention deletes no existing tag until one
   full `RETENTION_DAYS_WITHOUT_PULL` window after the upgrade.
 - Neutral: no operator action; the migration runs on boot with `db:prepare`.
-  Rolling back to an earlier release needs no schema step (the extra column is
-  ignored). Installs with retention off (the default) see no difference.
+  The column is `NOT NULL` with the database default `CURRENT_TIMESTAMP`, so
+  code from an earlier release (after a rollback, or an old process still
+  running during a deploy) that inserts tags without it keeps working and its
+  tags get the insert time; rolling back therefore needs no schema step. Such a
+  release does not refresh `pushed_at` on a move or a same-digest re-push, so
+  tags pushed again while it runs keep their earlier push time. Installs with
+  retention off (the default) see no difference.

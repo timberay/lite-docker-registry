@@ -187,7 +187,9 @@ links shared with people who cannot sign in stop working. With `true`
 
 **Rolling back below this release?** Once a manifest that lists the same layer
 twice is stored, the layer-index migration cannot be reverted; delete those
-manifests first.
+manifests first. The new `tags.pushed_at` and `manifests.untagged_at` columns can
+stay: the earlier release ignores them, and `pushed_at` has a database default
+for the tags it creates.
 
 **Set `PUMA_THREADS` before?** It is no longer read; Puma ignores it and takes
 its thread count from `RAILS_MAX_THREADS` (default 16). Move the value to `RAILS_MAX_THREADS` (`.env` for Compose,
