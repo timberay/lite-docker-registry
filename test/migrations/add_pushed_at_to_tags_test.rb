@@ -46,6 +46,16 @@ class AddPushedAtToTagsTest < ActiveSupport::TestCase
     assert_equal before, @connection.select_rows("SELECT name, created_at, updated_at FROM tags ORDER BY updated_at DESC")
   end
 
+  # A release from before this column (a rollback, or an old process still
+  # running during a deploy) inserts tags without pushed_at.
+  test "after up, an insert without pushed_at succeeds and gets the current time" do
+    @migration.exec_migration(@connection, :up)
+
+    @connection.execute("INSERT INTO tags (name, created_at, updated_at) VALUES ('legacy', #{@connection.quote(Time.current)}, #{@connection.quote(Time.current)})")
+
+    assert_in_delta Time.current, read_time("legacy", :pushed_at), 5.seconds
+  end
+
   test "down removes the column" do
     @migration.exec_migration(@connection, :up)
     @migration.exec_migration(@connection, :down)

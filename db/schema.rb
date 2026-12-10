@@ -153,7 +153,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_10_000002) do
     t.string "name", null: false
     t.integer "repository_id", null: false
     t.datetime "updated_at", null: false
-    t.datetime "pushed_at", null: false
+    t.datetime "pushed_at", default: -> { "CURRENT_TIMESTAMP" }, null: false
     t.index ["manifest_id"], name: "index_tags_on_manifest_id"
     t.index ["repository_id", "name"], name: "index_tags_on_repository_id_and_name", unique: true
     t.index ["repository_id"], name: "index_tags_on_repository_id"

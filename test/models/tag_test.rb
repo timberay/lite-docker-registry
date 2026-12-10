@@ -82,4 +82,14 @@ class TagTest < ActiveSupport::TestCase
       assert_equal Time.current, tag.reload.pushed_at
     end
   end
+
+  test "the schema fills pushed_at for an insert that omits it (code from before the column)" do
+    now = ActiveRecord::Base.connection.quote(Time.current)
+    ActiveRecord::Base.connection.execute(
+      "INSERT INTO tags (repository_id, manifest_id, name, created_at, updated_at) " \
+      "VALUES (#{repository.id}, #{manifest.id}, 'legacy', #{now}, #{now})"
+    )
+
+    assert_in_delta Time.current, Tag.find_by!(name: "legacy").pushed_at, 5.seconds
+  end
 end
