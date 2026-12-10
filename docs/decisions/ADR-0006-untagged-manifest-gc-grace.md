@@ -36,6 +36,12 @@ Owner decision, 2026-12-10:
 - The migration sets `untagged_at` to the migration time for every manifest
   that is already tagless, so existing untagged manifests get the full grace
   instead of being collected by the first run after the upgrade.
+- A tagless manifest with a NULL `untagged_at` has not started its grace. A
+  release from before this column (an old process still running during a
+  deploy, or a rollback before re-upgrading) leaves it NULL on the tagless
+  manifests it creates. Each GC run first sets `untagged_at` to the current time
+  on every such manifest, so it is deleted after the normal grace and never in
+  that same run.
 
 ## Consequences
 
