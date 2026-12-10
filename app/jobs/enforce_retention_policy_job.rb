@@ -15,11 +15,11 @@ class EnforceRetentionPolicyJob < ApplicationJob
       .where("pull_count < ?", min_pulls)
 
     stale_manifests.find_each do |manifest|
-      # A tag is judged on its own last push time (updated_at: set when it is
-      # created or moved, touched when the same digest is pushed again), so a
-      # tag pushed inside the window survives even on a manifest whose pull
-      # history is old (INT-01).
-      scope = manifest.tags.where("tags.updated_at < ?", threshold)
+      # A tag is judged on its own last push time (pushed_at: set when it is
+      # created, moved or pushed again with the same digest), so a tag pushed
+      # inside the window survives even on a manifest whose pull history is
+      # old (INT-01).
+      scope = manifest.tags.where("tags.pushed_at < ?", threshold)
       scope = scope.where.not(name: "latest") if protect_latest
 
       scope.find_each do |tag|
@@ -30,7 +30,7 @@ class EnforceRetentionPolicyJob < ApplicationJob
         # leaves no audit row.
         manifest.repository.with_fresh_lock do |repository|
           current = repository.tags.find_by(id: tag.id, manifest_id: manifest.id)
-          next if current.nil? || current.updated_at >= threshold || repository.tag_protected?(current.name)
+          next if current.nil? || current.pushed_at >= threshold || repository.tag_protected?(current.name)
 
           TagEvent.create!(
             repository: repository,

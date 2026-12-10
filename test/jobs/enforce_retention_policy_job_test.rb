@@ -189,11 +189,13 @@ class EnforceRetentionPolicyJobTest < ActiveJob::TestCase
         age_tag("v1", 120.days.ago)
         manifest.update_columns(last_pulled_at: 100.days.ago, pull_count: 1)
 
+        updated_at = @repo.tags.find_by!(name: "v1").updated_at
         assert_no_difference -> { TagEvent.where(repository: @repo, tag_name: "v1").count } do
           push_manifest(store, @repo.name, layers, tag: "v1")
         end
-        assert_operator @repo.tags.find_by!(name: "v1").updated_at, :>, 1.minute.ago,
-          "a re-push must record the tag's push time"
+        tag = @repo.tags.find_by!(name: "v1")
+        assert_operator tag.pushed_at, :>, 1.minute.ago, "a re-push must record the tag's push time"
+        assert_equal updated_at, tag.updated_at, "a same-digest re-push leaves updated_at alone"
 
         EnforceRetentionPolicyJob.perform_now
 
@@ -202,11 +204,34 @@ class EnforceRetentionPolicyJobTest < ActiveJob::TestCase
     end
   end
 
+  test "a push that moves a tag to another manifest records the tag's push time" do
+    with_blob_store do |store|
+      push_manifest(store, @repo.name, [ store_layer(store, 10) ], tag: "stable")
+      age_tag("stable", 120.days.ago)
+
+      push_manifest(store, @repo.name, [ store_layer(store, 20) ], tag: "stable")
+
+      assert_operator @repo.tags.find_by!(name: "stable").pushed_at, :>, 1.minute.ago
+    end
+  end
+
+  test "perform judges the push time, not updated_at: an upgraded tag with an old updated_at survives" do
+    with_retention_enabled do
+      # The state the AddPushedAtToTags backfill leaves: push time = upgrade time.
+      tag = Tag.create!(repository: @repo, manifest: @manifest, name: "upgraded",
+                        created_at: 1.year.ago, updated_at: 1.year.ago, pushed_at: Time.current)
+
+      EnforceRetentionPolicyJob.perform_now
+
+      assert Tag.exists?(tag.id), "an existing tag must get a full window after the upgrade"
+    end
+  end
+
   test "perform keeps a tag re-pushed after the job selected its manifest" do
     with_retention_enabled do
       tag = old_tag("old-tag")
 
-      on_first_lock(@repo, -> { tag.touch }) do
+      on_first_lock(@repo, -> { tag.update_columns(pushed_at: Time.current) }) do
         EnforceRetentionPolicyJob.perform_now
       end
 
@@ -218,11 +243,11 @@ class EnforceRetentionPolicyJobTest < ActiveJob::TestCase
   private
 
   def old_tag(name, at: 100.days.ago)
-    Tag.create!(repository: @repo, manifest: @manifest, name: name, created_at: at, updated_at: at)
+    Tag.create!(repository: @repo, manifest: @manifest, name: name, pushed_at: at)
   end
 
   def age_tag(name, at)
-    @repo.tags.find_by!(name: name).update_columns(created_at: at, updated_at: at)
+    @repo.tags.find_by!(name: name).update_columns(pushed_at: at)
   end
 
   def with_blob_store

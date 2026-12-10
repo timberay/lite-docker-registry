@@ -72,4 +72,14 @@ class TagTest < ActiveSupport::TestCase
       assert_equal Time.current, manifest.reload.untagged_at
     end
   end
+
+  # --- INT-01: a tag records its own push time ---
+
+  test "a new tag records its push time" do
+    freeze_time do
+      tag = Tag.create!(repository: repository, manifest: manifest, name: "v1")
+
+      assert_equal Time.current, tag.reload.pushed_at
+    end
+  end
 end

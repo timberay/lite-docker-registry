@@ -169,11 +169,12 @@ class ManifestProcessor
     if existing_tag
       old_digest = existing_tag.manifest.digest
       if old_digest == manifest.digest
-        # Same digest again: no audit row, but the push time is recorded so
-        # the retention job judges the tag on its latest push (INT-01).
-        existing_tag.touch
+        # Same digest again: no audit row and updated_at unchanged, but the
+        # push time is recorded so retention judges the tag on its latest push
+        # (INT-01).
+        existing_tag.update_column(:pushed_at, Time.current)
       else
-        existing_tag.update!(manifest: manifest)
+        existing_tag.update!(manifest: manifest, pushed_at: Time.current)
         TagEvent.create!(
           repository: repository,
           tag_name: tag_name,

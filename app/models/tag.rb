@@ -4,6 +4,10 @@ class Tag < ApplicationRecord
 
   validates :name, presence: true, uniqueness: { scope: :repository_id }
 
+  # pushed_at is the tag's own last push time, the retention basis (INT-01).
+  # A push that moves the tag or sends the same digest again sets it too.
+  before_validation(on: :create) { self.pushed_at ||= Time.current }
+
   # Keep Manifest#untagged_at (the start of the tagless-manifest GC grace)
   # in step on every path that attaches, moves or removes a tag.
   after_create { Manifest.mark_tagged(manifest_id) }
