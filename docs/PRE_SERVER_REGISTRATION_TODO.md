@@ -121,11 +121,11 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
 
 - [ ] **B2. Point `registry.server` at the real container registry and wire login creds**
   - **Type:** config + secret
-  - **Files:** `config/deploy.yml:28-37`, `.kamal/secrets`
+  - **Files:** `config/deploy.yml:32-41`, `.kamal/secrets`
   - **Why:** `registry.server` is `localhost:5555` (line 30) and `username`/`password` are commented (lines 33-37).
     Kamal cannot authenticate to push the image; `kamal deploy` fails at build/push.
   - **Steps:**
-    1. Edit `config/deploy.yml:30`: `server: ghcr.io` (or `registry-1.docker.io` / `registry.digitalocean.com` / `<REAL_REGISTRY_HOST>`).
+    1. Edit `config/deploy.yml:34`: `server: ghcr.io` (or `registry-1.docker.io` / `registry.digitalocean.com` / `<REAL_REGISTRY_HOST>`).
        For Docker Hub you may OMIT `server:` entirely.
     2. Uncomment `username:` → `<REGISTRY_USERNAME>` (literal string; for ghcr.io this is your GH user/org).
     3. Uncomment the password block so it reads `password:` then `  - KAMAL_REGISTRY_PASSWORD`.
@@ -157,7 +157,7 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
 - [ ] **B4. Provision the real `config/master.key` (`RAILS_MASTER_KEY`) and verify credentials decrypt**
   - **Type:** secret
   - **Files:** `config/master.key` (ABSENT from checkout), `config/credentials.yml.enc` (committed, 760 bytes),
-    `.kamal/secrets:20`, `config/deploy.yml:41-42`
+    `.kamal/secrets:20`, `config/deploy.yml:45-46`
   - **Why:** `.kamal/secrets:20` runs `RAILS_MASTER_KEY=$(cat config/master.key)` but `config/master.key` is gitignored
     (`.gitignore` `/config/*.key`) and not in the checkout. Without it credentials cannot decrypt: the app boots but
     `Rails.application.credentials.dig(:google_oauth, ...)` is nil → every Google login fails AND `secret_key_base`
@@ -181,7 +181,7 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
 
 - [ ] **B5. Make `.kamal/secrets` `RAILS_MASTER_KEY` resolution robust (the `cat config/master.key` fragility)**
   - **Type:** config + secret
-  - **Files:** `.kamal/secrets:20`, `config/deploy.yml:41-42`
+  - **Files:** `.kamal/secrets:20`, `config/deploy.yml:45-46`
   - **Why:** `kamal deploy` runs `.kamal/secrets` on the MACHINE THAT INVOKES THE DEPLOY (operator laptop / CI runner),
     not on the server. On any machine without `config/master.key`, `cat` fails → empty `RAILS_MASTER_KEY` → Kamal pushes an
     empty secret → container boots without a usable key and silently fails OAuth + sessions. (CI today only test/lint/scan
@@ -192,14 +192,14 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
       `.kamal/secrets:5-8` (1Password etc.).
     - Either way, fail loudly if empty:
       `[ -n "$RAILS_MASTER_KEY" ] || { echo 'RAILS_MASTER_KEY is empty (no master.key and no env/secret-manager value)'; exit 1; }`.
-    - Keep `config/deploy.yml:41-42` `env.secret: [RAILS_MASTER_KEY]` unchanged.
+    - Keep `config/deploy.yml:45-46` `env.secret: [RAILS_MASTER_KEY]` unchanged.
   - **Acceptance:** On a machine WITHOUT `config/master.key` but WITH `RAILS_MASTER_KEY` exported (A) or a configured PW
     manager (B): `kamal secrets print` resolves a non-empty value · with neither present, the guard exits non-zero with the message.
   - **Depends on:** B4
 
 - [ ] **B6. Set `REGISTRY_HOST` in `env.clear` to the real `host[:port]` (drives every `/help` docker command)**
   - **Type:** config
-  - **Files:** `config/deploy.yml:43-46` (env.clear), `config/application.rb:49`, `app/views/help/show.html.erb`, `app/helpers/repositories_helper.rb`
+  - **Files:** `config/deploy.yml:47-50` (env.clear), `config/application.rb:49`, `app/views/help/show.html.erb`, `app/helpers/repositories_helper.rb`
   - **Why:** `config.registry_host` defaults to `localhost:3000` (`config/application.rb:49`). It is interpolated into every
     `docker login/tag/push/pull` and containerd/insecure-registries snippet on `/help` and on repo pages. With the default,
     every copy-paste command points at `localhost:3000` (wrong host AND wrong port — prod serves on 80/443, not 3000). It is
@@ -258,17 +258,22 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
 
 - [ ] **B9. [D1=A] Enable Kamal built-in proxy with Let's Encrypt TLS**
   - **Type:** config
-  - **Files:** `config/deploy.yml:23-25`
-  - **Why:** If Option A, the proxy block (lines 23-25) is commented out, so kamal-proxy serves plain HTTP on 80 with no cert.
+  - **Files:** `config/deploy.yml:22-29` (`proxy:`)
+  - **Why:** If Option A, the `proxy:` block sets only `response_timeout: 900`; its `ssl` and `host` lines are commented out,
+    so kamal-proxy serves plain HTTP on 80 with no cert.
     Without `proxy.ssl` + `proxy.host` there is no HTTPS endpoint and Docker refuses Basic auth to the remote host.
   - **Steps:**
-    1. Uncomment and set:
+    1. Inside the existing `proxy:` block, uncomment `ssl` and `host`, set the host, and add `app_port`, keeping
+       `response_timeout`:
        ```yaml
        proxy:
+         response_timeout: 900
          ssl: true
          host: <REGISTRY_DNS_NAME>
          app_port: 80
        ```
+       Do NOT add a second `proxy:` key: YAML keeps only the last one, so `response_timeout: 900` silently disappears and
+       kamal-proxy answers `504` after 30 s again (Kamal 2.10.1 raises no error).
        `app_port: 80` because `Dockerfile:76` `EXPOSE 80` + `CMD ./bin/thrust ./bin/rails server` → Thruster listens on 80
        and proxies to Puma:3000. Do NOT set `app_port: 3000`.
     2. Confirm `servers.web` is the real host and DNS A/AAAA for `<REGISTRY_DNS_NAME>` points at it BEFORE deploy (HTTP-01).
@@ -418,8 +423,8 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
 
 - [ ] **B17. Verify the Solid Queue supervisor runs and ALL FOUR recurring jobs fire on the single node**
   - **Type:** ops
-  - **Files:** `config/deploy.yml:46`, `config/puma.rb:21`, `config/recurring.yml`, `config/queue.yml`, `config/environments/production.rb:53-54`
-  - **Why:** All GC/retention/prune hang off Solid Queue. `deploy.yml:46` sets `SOLID_QUEUE_IN_PUMA: true` and `puma.rb:21` loads
+  - **Files:** `config/deploy.yml:50`, `config/puma.rb:21`, `config/recurring.yml`, `config/queue.yml`, `config/environments/production.rb:53-54`
+  - **Why:** All GC/retention/prune hang off Solid Queue. `deploy.yml:50` sets `SOLID_QUEUE_IN_PUMA: true` and `puma.rb:21` loads
     `plugin :solid_queue if ENV['SOLID_QUEUE_IN_PUMA']`. If the plugin silently fails or the queue DB isn't migrated, then
     `cleanup_orphaned_blobs` (30m), `enforce_retention_policy` (3am), `prune_old_events` (4am), `clear_solid_queue_finished_jobs`
     (hourly) NEVER run → orphaned blobs accumulate, the shared volume fills, and ALL FOUR SQLite DBs corrupt at once (latent total
@@ -853,10 +858,10 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
   - **Type:** config
   - **Files:** `config/deploy.yml`, `config/routes.rb:77`, `config/environments/production.rb:34,44`
   - **Why:** Kamal 2.10.1 (`Gemfile.lock`) gates traffic cutover on a passing healthcheck. The app exposes GET `/up` →
-    `rails/health#show` (`routes.rb:77`); `production.rb:44` silences it. deploy.yml declares no proxy/healthcheck/app_port; if you set
+    `rails/health#show` (`routes.rb:77`); `production.rb:44` silences it. deploy.yml's `proxy:` block sets only `response_timeout` (no healthcheck/app_port); if you set
     `proxy.app_port` wrong (e.g. 3000) the healthcheck fails and deploy rolls back. (Container serves on 80 via Thruster; Puma is 3000.)
   - **Steps:**
-    1. Under `proxy:` (D1=A) add `app_port: 80` and optionally `healthcheck: { path: /up, interval: 3, timeout: 5 }`.
+    1. Under the existing `proxy:` block (D1=A) add `app_port: 80` and optionally `healthcheck: { path: /up, interval: 3, timeout: 5 }`.
     2. Ensure `/up` is NOT https-redirected: confirm `production.rb:34` `ssl_options` excludes `/up` (B10) so the probe over HTTP succeeds during boot.
     3. Verify the deploy waits for and passes the healthcheck ("Waiting for the first healthcheck…" then success).
   - **Acceptance:** `kamal app exec 'curl -sf http://localhost:80/up'` returns 200 (green HTML) · `kamal deploy` logs show the healthcheck passed before cutover (no rollback).
@@ -1100,13 +1105,13 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
 
 | Var / Credential | Set where | Purpose | Consequence if missing/wrong |
 |---|---|---|---|
-| `RAILS_MASTER_KEY` | `.kamal/secrets:20` (→ real `config/master.key` or secret manager); `deploy.yml:41-42` `env.secret` | Decrypts credentials; derives `secret_key_base`; signs cookies/sessions | App boots but OAuth login fails and sessions silently break |
+| `RAILS_MASTER_KEY` | `.kamal/secrets:20` (→ real `config/master.key` or secret manager); `deploy.yml:45-46` `env.secret` | Decrypts credentials; derives `secret_key_base`; signs cookies/sessions | App boots but OAuth login fails and sessions silently break |
 | `KAMAL_REGISTRY_PASSWORD` | `.kamal/secrets` | Auth to the *container image* registry (ghcr.io / Docker Hub / …) | `kamal deploy` cannot push the built image |
 | Google OAuth (`google_oauth` in `credentials.yml.enc`) | encrypted credentials | Sign in with Google → user + PAT identity | All logins fail; cannot mint PATs → no authenticated push |
 | `REGISTRY_ADMIN_EMAIL` | `deploy.yml` env.clear | Owner identity for first push to a NEW repo | First push 500s with `RecordNotFound` (B13/B14) |
 | `REGISTRY_HOST` | `deploy.yml` env.clear | `host[:port]` rendered in every `/help` docker command | `/help` shows `localhost:3000`; every copy-paste command wrong (B6/H29) |
 | `REGISTRY_ANONYMOUS_PULL` | `deploy.yml` env.clear | Toggles unauthenticated read (not `GET /v2/`, ADR-0004) | Defaults `true` → all repos world-readable via HTTP; one DB UPDATE per anonymous manifest pull (D3/H15) |
-| `SOLID_QUEUE_IN_PUMA` | already `true` in `deploy.yml:46` | Runs recurring GC/retention/prune in Puma | If unset on single node, GC jobs never run → volume fills (B17) |
+| `SOLID_QUEUE_IN_PUMA` | already `true` in `deploy.yml:50` | Runs recurring GC/retention/prune in Puma | If unset on single node, GC jobs never run → volume fills (B17) |
 | `RAILS_MAX_THREADS` | `deploy.yml` env.clear | Puma thread count AND SQLite pool `max_connections` (`PUMA_THREADS` is no longer read) | Unset → both 16; a value set only in `PUMA_THREADS` is ignored (H12) |
 | `MAX_REQUEST_BODY` | `deploy.yml` env.clear | Pins Thruster body cap to 0 (unlimited) | Default already 0 in 0.1.17; pin guards a future regression 413ing GB layers (H10) |
 | `SENTRY_DSN` (if D4=Sentry) | `deploy.yml` `env.secret` + `.kamal/secrets` | Exception reporting | 500s invisible (no sink) (H8) |
