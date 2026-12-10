@@ -218,17 +218,21 @@ Kamal 경로도 같은 호스트에서는 kamal-proxy가 80·443을 쓰므로 (A
 
 #### 큐 DB 처리(Q10)
 
-큐 DB 사본은 주 DB와 다른 시점이고, 복구한 앱이 바로 작업을 돌리면 GC·보존 작업이 검증 전에 복구 데이터를 바꾼다. 큐는 웹 서버 안에서 돈다(`docker-compose.yml:30-31`, `config/deploy.yml:48-50`). `config/puma.rb:22`는 `SOLID_QUEUE_IN_PUMA`가 있기만 하면 켜므로, 끌 때는 값을 `false`로 두지 말고 변수를 아예 뺀다(연습용 Compose 파일 사본에서 그 줄을 지운다).
+큐 DB 사본은 주 DB와 다른 시점이고, 복구한 앱이 바로 작업을 돌리면 GC·보존 작업이 검증 전에 복구 데이터를 바꾼다. 큐는 웹 서버 안에서 돈다(`docker-compose.yml:30-31`, `config/deploy.yml:48-50`). `config/puma.rb:22`는 `SOLID_QUEUE_IN_PUMA`가 있기만 하면 켜므로, 끌 때는 값을 `false`나 빈 문자열로 두지 말고 변수를 아예 뺀다(둘 다 Ruby에서 참이라 큐가 켜진다). 주입 경로는 Compose 파일의 `environment`(`docker-compose.yml:29-31`), `env_file: .env`(`docker-compose.yml:28`), Kamal의 `env.clear`(`config/deploy.yml:47-50`)이고, 운영 `.env`를 복사해 쓰면 그 안에 들어 있을 수 있다. 그래서 연습용 Compose 파일 사본과 연습용 환경 파일 모두에서 지우고, 부팅 전에 실제로 빠졌는지 확인한다(절차 4항).
 
 권고 정책: **복구 때 큐 DB는 빈 DB로 시작하고, 백업본의 큐 DB는 옆에 두고 실패 기록만 읽어 본다.** 근거는 이 앱의 작업이 `config/recurring.yml`의 반복 작업 4개뿐이고(앱 코드에 `perform_later` 0건) 인자 없이 도는 정리 작업이라, 대기 중이던 실행을 버려도 다음 일정에 다시 돌아 잃는 것이 없다는 점이다. 백업본 큐를 그대로 쓰면 주 DB 스냅숏 이후에 넣어진 작업이 복구 직후 돌 수 있다(대기 작업은 직렬화된 인자를 갖는다, `db/queue_schema.rb:29-38`). 나중에 인자를 가진 일회성 작업이 생기면 이 정책을 다시 정한다(그때는 큐를 끈 채 대기 작업을 검토해 남길 것만 남기는 방식).
 
 #### 절차
 
 1. Q9에서 고른 방식으로 운영과 분리된 환경을 준비한다. 운영 볼륨·운영 Compose 프로젝트·운영 포트에는 손대지 않는다. 연습 전 운영 컨테이너 목록과 열린 포트를 기록한다.
-2. 최신 스냅숏을 내려받아 새 볼륨에 놓는다: 주·캐시·Cable DB 사본을 `/rails/storage/production*.sqlite3`로, 블롭을 `/rails/storage/registry/blobs`로. 큐 DB는 Q10 정책대로 놓지 않는다(백업본 사본은 볼륨 밖에 둔다). 소유자를 uid 1000으로 맞춘다(`Dockerfile:66`).
+2. 최신 스냅숏을 내려받아 새 볼륨에 놓는다: 주·캐시·Cable DB 사본을 `/rails/storage/production*.sqlite3`로, 블롭을 `/rails/storage/registry/blobs`로. 큐 DB는 Q10 선택에 따라 다르다.
+   - 빈 DB로 시작(권고): 큐 DB 사본을 볼륨에 놓지 않는다. 사본은 볼륨 밖에 두고 실패 기록만 읽는다.
+   - 백업본 복원: 큐 DB 사본을 `/rails/storage/production_queue.sqlite3`로 놓는다. 대기 작업 검토는 5항에서 큐를 끈 채로 한다.
+
+   소유자를 uid 1000으로 맞춘다(`Dockerfile:66`).
 3. 운영과 같은 `master.key`(Compose는 `.env`의 `RAILS_MASTER_KEY`)를 넣는다. 값은 소유자가 넣고 기록에 남기지 않는다.
-4. `SOLID_QUEUE_IN_PUMA`를 뺀 설정으로, 운영에 쓴 커밋의 앱을 띄운다. 부팅 때 `db:prepare`가 돈다(`bin/docker-entrypoint:5`).
-5. 아래 검증을 돌리고 결과와 걸린 시간을 기록한다. 검증이 끝날 때까지 큐는 끈 채로 둔다. 실제 재해 복구라면 검증을 마친 뒤 `SOLID_QUEUE_IN_PUMA`를 넣고 다시 띄운다.
+4. `SOLID_QUEUE_IN_PUMA`를 뺀 설정으로, 운영에 쓴 커밋의 앱을 띄운다. 띄우기 전에 모든 주입 경로를 합친 결과에 이 변수가 없는지 확인한다. Compose는 `docker compose -p <연습 프로젝트> -f <연습 Compose 파일> config | grep -c SOLID_QUEUE_IN_PUMA`가 `0`이어야 한다(`config` 출력에는 `env_file`의 값까지 펼쳐져 비밀값이 들어 있으므로 전체를 화면에 출력하지 않는다). `docker run`으로 띄우는 경우는 넘기는 `-e`·`--env-file`에 이 변수가 없는지 같은 방식으로 센다. 띄운 직후 검증 전에 `docker exec <연습 컨테이너> printenv SOLID_QUEUE_IN_PUMA`가 아무것도 출력하지 않고 종료 코드 1인지 한 번 더 본다. 부팅 때 `db:prepare`가 돈다(`bin/docker-entrypoint:5`).
+5. 아래 검증을 돌리고 결과와 걸린 시간을 기록한다. 검증이 끝날 때까지 큐는 끈 채로 둔다. Q10에서 백업본 복원을 골랐다면 큐를 켜기 전에 대기·예약·점유 중이던 실행(`solid_queue_ready_executions`·`solid_queue_scheduled_executions`·`solid_queue_claimed_executions`)을 읽어 작업 클래스와 인자를 주 DB 스냅숏 시각과 대조하고, 주 DB에 없는 행을 가리키거나 다시 돌면 안 되는 작업은 지운 뒤 남긴 목록을 기록한다. 실제 재해 복구라면 검증과 이 검토를 마친 뒤 `SOLID_QUEUE_IN_PUMA`를 넣고 다시 띄운다.
 6. 연습 환경(컨테이너·볼륨·내려받은 파일)을 지우고 목록 명령으로 남은 것이 없는지 확인한다.
 
 #### 검증과 합격 기준
