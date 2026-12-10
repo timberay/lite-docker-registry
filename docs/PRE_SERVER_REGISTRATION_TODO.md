@@ -870,11 +870,11 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
 - [ ] **H24. Wire healthcheck monitoring + external uptime probe on GET /up (+ deeper /v2 liveness)**
   - **Type:** ops
   - **Files:** `config/deploy.yml`, `config/environments/production.rb:44`, `config/routes.rb:77`
-  - **Why:** GET `/up` exists and `production.rb:44` silences it, but NOTHING monitors it. Kamal's proxy healthcheck only exists once a
-    `proxy:` block exists. With no external monitor, a crashed app (e.g. failed first-boot db:prepare) is invisible until users report
+  - **Why:** GET `/up` exists and `production.rb:44` silences it, but NOTHING monitors it. Kamal's proxy healthcheck (existing `proxy:`
+    block, default path `/up`) runs only during deploy. With no external monitor, a crashed app (e.g. failed first-boot db:prepare) is invisible until users report
     push failures. `/up` only checks DB connectivity, not Solid Queue or blob storage.
   - **Steps:**
-    1. D1=A: uncomment the `proxy:` block; kamal-proxy healthchecks `/up` during deploy and rolls back on failure. Confirm `proxy.healthcheck.path` is `/up`.
+    1. D1=A: check or set the healthcheck inside the existing `proxy:` block (H23); kamal-proxy healthchecks `/up` during deploy and rolls back on failure. Confirm `proxy.healthcheck.path` is `/up` (kamal-proxy's default when unset).
     2. Add an EXTERNAL uptime monitor (UptimeRobot/BetterStack/Healthchecks.io) on `https://<REGISTRY_DNS_NAME>/up` at 1-2 min with email/Slack alert.
     3. Add a deeper liveness check: a cron/dead-man's-switch hitting `GET /v2/` (expects 401 + `Docker-Distribution-API-Version`; the ping always challenges, ADR-0004) so V2 breakage is detected.
     4. Do NOT overload `/up` with blob-FS/queue checks (would make a full volume fail deploys); surface those via H3 + B17.
