@@ -62,6 +62,11 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
 - [ ] **D4 — Error/exception sink + log retention.** Pick Sentry (recommended) / Honeybadger / Rollbar / lograge-only.
   Today 500s are invisible (STDOUT info only, no reporter). Decide the sink, the env var name (e.g. `SENTRY_DSN`), and
   where the DSN lives.
+  - **Sink decided (2026-12-11, owner; OPS-05 Q8):** self-collection — one structured log line per unhandled exception
+    (`Rails.error.subscribe`) plus a host script that counts them and alerts through the shared messenger webhook. This
+    supersedes the Sentry recommendation above; no DSN is needed. Log retention is still open. H8, H9, H25, M1, the
+    `SENTRY_DSN` row, the error-sink account line and go-live step 10 still assume Sentry and are left for DOC-04.
+    See `docs/research/2026-12-11-ops-05-backup-monitoring-plan.md` §6.3 and §7.
 - [ ] **D5 — Expected max image/layer size.** Drives whether `MAX_REQUEST_BODY` (and any Nginx body cap) must be lifted.
 - [ ] **D6 — Container image registry** (where Kamal stores the *built app image* — SEPARATE from the registry this app *is*):
   ghcr.io / Docker Hub / registry.digitalocean.com / other.
@@ -610,6 +615,7 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
   - **Depends on:** —
 
 - [ ] **H8. Implement the error reporter (Sentry) + always-on lograge structured request logs**
+  - **Superseded in part (2026-12-11):** D4 chose self-collection (OPS-05 Q8), so the Sentry steps below no longer apply.
   - **Type:** code/config
   - **Files:** `Gemfile`, `Gemfile.lock`, `config/initializers/sentry.rb`, `config/environments/production.rb:36-41`, `config/deploy.yml`, `.kamal/secrets`
   - **Why:** Without a reporter, every uncaught exception (incl. the B13/B14 500) is silent. lograge turns multi-line logs into one
