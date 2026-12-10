@@ -176,7 +176,7 @@ class CleanupOrphanedBlobsJobTest < ActiveJob::TestCase
     orphan_manifest = repo.manifests.create!(
       digest: "sha256:orphan-#{SecureRandom.hex(8)}",
       media_type: "application/vnd.docker.distribution.manifest.v2+json",
-      payload: "{}", size: 2
+      payload: "{}", size: 2, untagged_at: 25.hours.ago
     )
     Layer.create!(manifest: orphan_manifest, blob: blob, position: 0)
     # Intentionally NO tag: this manifest is orphaned.
@@ -363,12 +363,109 @@ class CleanupOrphanedBlobsJobTest < ActiveJob::TestCase
     end
   end
 
+  # --- INT-05: a tagless manifest gets a 24-hour grace ---
+
+  test "perform keeps a manifest pushed by digest only until 24 hours after it was stored" do
+    repo = orphan_repo
+    manifest = push_manifest(@blob_store, repo.name, [ store_layer(@blob_store, 10) ])
+
+    CleanupOrphanedBlobsJob.perform_now
+    assert Manifest.exists?(manifest.id), "a digest-only push must survive the next GC"
+
+    travel(24.hours - 1.minute) { CleanupOrphanedBlobsJob.perform_now }
+    assert Manifest.exists?(manifest.id), "a digest-only push must survive inside the grace"
+
+    travel(24.hours + 1.minute) { CleanupOrphanedBlobsJob.perform_now }
+    assert_not Manifest.exists?(manifest.id), "a digest-only push is collected after the grace"
+  end
+
+  test "perform keeps an old manifest right after its tag moves to a new one, and removes it 24 hours later" do
+    repo = orphan_repo
+    old = push_manifest(@blob_store, repo.name, [ store_layer(@blob_store, 10) ], tag: "stable")
+    old.update_columns(created_at: 30.days.ago, updated_at: 30.days.ago)
+    new = push_manifest(@blob_store, repo.name, [ store_layer(@blob_store, 20) ], tag: "stable")
+
+    CleanupOrphanedBlobsJob.perform_now
+    assert Manifest.exists?(old.id), "an old manifest must survive the GC right after its tag moves"
+
+    travel(24.hours + 1.minute) { CleanupOrphanedBlobsJob.perform_now }
+    assert_not Manifest.exists?(old.id), "the old manifest is collected after the grace"
+    assert Manifest.exists?(new.id)
+  end
+
+  test "perform keeps a manifest whose last tag was deleted until 24 hours later" do
+    repo = orphan_repo
+    manifest = push_manifest(@blob_store, repo.name, [ store_layer(@blob_store, 10) ], tag: "gone")
+    manifest.update_columns(created_at: 30.days.ago, updated_at: 30.days.ago)
+    repo.tags.find_by!(name: "gone").destroy!
+
+    CleanupOrphanedBlobsJob.perform_now
+    assert Manifest.exists?(manifest.id), "a manifest must survive the GC right after its last tag is deleted"
+
+    travel(24.hours + 1.minute) { CleanupOrphanedBlobsJob.perform_now }
+    assert_not Manifest.exists?(manifest.id)
+  end
+
+  test "perform keeps a candidate whose grace restarts after selection" do
+    repo = orphan_repo
+    candidate = push_manifest(@blob_store, repo.name, [ store_layer(@blob_store, 10) ])
+
+    travel(24.hours + 1.minute) do
+      # Tagged and untagged again after selection: its grace starts over.
+      before_lock(repo) do
+        tag = repo.tags.create!(name: "brief", manifest: candidate)
+        tag.destroy!
+      end
+    end
+
+    assert Manifest.exists?(candidate.id), "a manifest untagged again after selection must get a fresh grace"
+  end
+
+  # A release from before untagged_at (an old process during a deploy, or a
+  # rollback) leaves it NULL on the tagless manifests it creates.
+  test "perform starts the grace of a tagless manifest with no untagged_at, and removes it 24 hours later" do
+    repo = orphan_repo
+    manifest = push_manifest(@blob_store, repo.name, [ store_layer(@blob_store, 10) ])
+    manifest.update_columns(untagged_at: nil, created_at: 30.days.ago, updated_at: 30.days.ago)
+
+    freeze_time do
+      CleanupOrphanedBlobsJob.perform_now
+
+      assert Manifest.exists?(manifest.id), "a manifest whose grace was never started must not be deleted in the same run"
+      assert_equal Time.current, manifest.reload.untagged_at
+    end
+
+    travel(24.hours + 1.minute) { CleanupOrphanedBlobsJob.perform_now }
+    assert_not Manifest.exists?(manifest.id), "it is collected after the normal grace"
+  end
+
+  test "perform leaves untagged_at NULL on a tagged manifest" do
+    repo = orphan_repo
+    manifest = push_manifest(@blob_store, repo.name, [ store_layer(@blob_store, 10) ], tag: "kept")
+
+    CleanupOrphanedBlobsJob.perform_now
+
+    assert_nil manifest.reload.untagged_at
+  end
+
+  test "a digest-only push of an untagged manifest restarts its grace" do
+    repo = orphan_repo
+    layers = [ store_layer(@blob_store, 10) ]
+    manifest = push_manifest(@blob_store, repo.name, layers)
+    manifest.update_columns(untagged_at: 23.hours.ago)
+
+    push_manifest(@blob_store, repo.name, layers)
+    travel(2.hours) { CleanupOrphanedBlobsJob.perform_now }
+
+    assert Manifest.exists?(manifest.id), "storing the manifest again restarts its grace"
+  end
+
   # --- delete-auth.DA2: orphan manifests and repository size ---
 
   test "perform leaves the repository size equal to the remaining layers, down to the last manifest" do
     repo = orphan_repo
     a, b, c = store_layer(@blob_store, 100), store_layer(@blob_store, 20), store_layer(@blob_store, 3)
-    orphan = push_manifest(@blob_store, repo.name, [ a, a, b ])
+    orphan = age_untagged(push_manifest(@blob_store, repo.name, [ a, a, b ]))
     kept = push_manifest(@blob_store, repo.name, [ b, c ], tag: "kept")
     assert_equal 2 * 100 + 20 + 20 + 3, repo.reload.total_size
 
@@ -379,6 +476,7 @@ class CleanupOrphanedBlobsJobTest < ActiveJob::TestCase
     assert_equal 20 + 3, repo.reload.total_size
 
     repo.tags.find_by!(name: "kept").destroy!
+    age_untagged(kept)
     CleanupOrphanedBlobsJob.perform_now
 
     assert_not Manifest.exists?(kept.id)
@@ -389,7 +487,7 @@ class CleanupOrphanedBlobsJobTest < ActiveJob::TestCase
   test "perform rolls back an orphan manifest delete that fails, and the next run deletes it" do
     repo = orphan_repo
     a, b = store_layer(@blob_store, 100), store_layer(@blob_store, 20)
-    orphan = push_manifest(@blob_store, repo.name, [ a, a, b ])
+    orphan = age_untagged(push_manifest(@blob_store, repo.name, [ a, a, b ]))
     push_manifest(@blob_store, repo.name, [ b ], tag: "kept")
     before = delete_state(repo)
 
@@ -409,7 +507,7 @@ class CleanupOrphanedBlobsJobTest < ActiveJob::TestCase
   test "perform keeps an orphan manifest tagged after selection" do
     repo = orphan_repo
     a = store_layer(@blob_store, 100)
-    candidate = push_manifest(@blob_store, repo.name, [ a, a ])
+    candidate = age_untagged(push_manifest(@blob_store, repo.name, [ a, a ]))
     before = delete_state(repo)
 
     # A push tagging the candidate commits before the sweep takes the
@@ -423,7 +521,7 @@ class CleanupOrphanedBlobsJobTest < ActiveJob::TestCase
 
   test "perform skips an orphan whose repository is deleted before the job reads it, and finishes the rest" do
     gone = orphan_repo
-    candidate = push_manifest(@blob_store, gone.name, [ store_layer(@blob_store, 10) ])
+    candidate = age_untagged(push_manifest(@blob_store, gone.name, [ store_layer(@blob_store, 10) ]))
     other, other_orphan, upload = rest_of_sweep
 
     before_repository_read(candidate) { gone.destroy! }
@@ -434,7 +532,7 @@ class CleanupOrphanedBlobsJobTest < ActiveJob::TestCase
 
   test "perform skips an orphan whose repository is deleted before the lock, and finishes the rest" do
     gone = orphan_repo
-    push_manifest(@blob_store, gone.name, [ store_layer(@blob_store, 10) ])
+    age_untagged(push_manifest(@blob_store, gone.name, [ store_layer(@blob_store, 10) ]))
     other, other_orphan, upload = rest_of_sweep
 
     before_lock(gone) { gone.destroy! }
@@ -589,6 +687,11 @@ class CleanupOrphanedBlobsJobTest < ActiveJob::TestCase
 
   private
 
+  # Moves a tagless manifest's grace start past Manifest::UNTAGGED_GRACE_PERIOD.
+  def age_untagged(manifest)
+    manifest.tap { |m| m.update_columns(untagged_at: 25.hours.ago) }
+  end
+
   def orphan_repo
     Repository.create!(name: "orphan-size-#{SecureRandom.hex(4)}", owner_identity: identities(:tonny_google))
   end
@@ -597,7 +700,7 @@ class CleanupOrphanedBlobsJobTest < ActiveJob::TestCase
   # an orphan selected after it and a stale upload session.
   def rest_of_sweep
     other = orphan_repo
-    other_orphan = push_manifest(@blob_store, other.name, [ store_layer(@blob_store, 20) ])
+    other_orphan = age_untagged(push_manifest(@blob_store, other.name, [ store_layer(@blob_store, 20) ]))
     upload = upload_repo.blob_uploads.create!(uuid: SecureRandom.uuid, created_at: 25.hours.ago)
     write_session(upload.uuid, started: 25.hours.ago)
     [ other, other_orphan, upload ]

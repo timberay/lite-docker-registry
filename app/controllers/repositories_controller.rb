@@ -1,4 +1,5 @@
 class RepositoriesController < ApplicationController
+  before_action :require_sign_in_unless_anonymous_pull!, only: [ :index, :show ]
   before_action :authorize_update!,  only: [ :update ]
   before_action :set_repository_for_authz, only: [ :destroy ]
 
