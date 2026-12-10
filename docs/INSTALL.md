@@ -196,9 +196,10 @@ any monitor that expects `GET /v2/` → `200` to expect `401`.
 **Clients with a stale or revoked token saved?** A request that sends
 credentials is now always verified, so it gets `401` even on an anonymous read
 endpoint instead of being served anonymously. Run `docker login` again with a
-valid token. Only clients that do not ping `GET /v2/` first (`curl`, scripts)
-can instead drop the credentials to read anonymously; Docker with the legacy
-image store needs the login, as above.
+valid token. Removing the saved credentials does not help Docker with the
+legacy image store: an unauthenticated `GET /v2/` returns `401` (see above).
+The other anonymous read endpoints (catalog, tags, manifests, blobs) stay
+allowed without credentials when `REGISTRY_ANONYMOUS_PULL=true`.
 
 **Deleted images with `DELETE /v2/<repo>/manifests/<tag>` before?** That call
 now removes only the named tag ([ADR-0007](decisions/ADR-0007-tag-reference-delete-removes-only-the-tag.md)).
