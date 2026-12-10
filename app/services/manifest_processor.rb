@@ -165,7 +165,11 @@ class ManifestProcessor
 
     if existing_tag
       old_digest = existing_tag.manifest.digest
-      if old_digest != manifest.digest
+      if old_digest == manifest.digest
+        # Same digest again: no audit row, but the push time is recorded so
+        # the retention job judges the tag on its latest push (INT-01).
+        existing_tag.touch
+      else
         existing_tag.update!(manifest: manifest)
         TagEvent.create!(
           repository: repository,
