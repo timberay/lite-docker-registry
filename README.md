@@ -147,11 +147,11 @@ variables. TLS, OAuth, and admin-bootstrap details are in [docs/INSTALL.md](docs
 | `RAILS_MAX_THREADS` | `16` | Puma threads per worker and database connection pool (one shared value; increase for concurrent pulls). Replaces `PUMA_THREADS`, which is no longer read. |
 | `PUMA_WORKERS` | `2` | Puma worker count |
 | `RETENTION_ENABLED` | `false` | Master switch for retention policy |
-| `RETENTION_DAYS_WITHOUT_PULL` | `90` | Days without a pull before a manifest is eligible for expiration |
+| `RETENTION_DAYS_WITHOUT_PULL` | `90` | Days without a pull before a manifest is eligible for expiration; a tag is deleted only if it was also last pushed longer ago than this |
 | `RETENTION_MIN_PULL_COUNT` | `5` | Manifests with fewer total pulls than this are eligible |
 | `RETENTION_PROTECT_LATEST` | `true` | Never auto-delete the `latest` tag |
 | `REGISTRY_ADMIN_EMAIL` | _(none)_ | Email granted `admin=true` on first Web UI sign-in |
-| `REGISTRY_ANONYMOUS_PULL` | `true` | Allow reads (GET/HEAD of the catalog, tag lists, manifests and blobs under `/v2/`) without a token. Defaults to `true` for internal/trusted-network use; set `false` to require a token on pulls. The `GET /v2/` ping always asks for credentials, so Docker with the legacy image store needs `docker login` even to pull ([ADR-0004](docs/decisions/ADR-0004-challenge-registry-ping-for-docker-login.md)). |
+| `REGISTRY_ANONYMOUS_PULL` | `true` | Allow reads (GET/HEAD of the catalog, tag lists, manifests and blobs under `/v2/`) without a token. Defaults to `true` for internal/trusted-network use; set `false` to require a token on pulls and a Web UI sign-in to browse repositories, tags and tag history. The `GET /v2/` ping always asks for credentials, so Docker with the legacy image store needs `docker login` even to pull ([ADR-0004](docs/decisions/ADR-0004-challenge-registry-ping-for-docker-login.md)). |
 | `REGISTRY_ALLOWED_EMAIL_DOMAINS` | _(none)_ | Comma-separated email domains allowed to sign in via OAuth (e.g. `timberay.com,example.org`). Empty (default) allows any verified email; set it to restrict sign-up to your organization. |
 | `RAILS_ASSUME_SSL` | `false` | Trust `X-Forwarded-Proto` from a TLS-terminating proxy (Caddy/Nginx). Set `true` when behind one. |
 | `RAILS_FORCE_SSL` | `false` | Redirect HTTP→HTTPS, send HSTS, and mark cookies Secure. Set `true` behind a proxy (with `RAILS_ASSUME_SSL=true`). |
@@ -181,7 +181,7 @@ Lite Docker Registry has two authentication surfaces:
 > **Allowlist scope & limits**
 > - Gates **new sign-ins only**. Access already granted before you tighten the allowlist is not re-checked on every request:
 >   - **Personal Access Tokens** (the write/push surface) — after changing the policy, run `bin/rails registry:revoke_disallowed_pats` to revoke active tokens whose owner is no longer on an allowed domain. This is the one action to take on a policy change.
->   - **Browser sessions** are cookie-based (no server-side store), so they cannot be selectively revoked; a removed user's session simply lapses when the cookie expires or they sign out. Web browsing is intentionally open anyway, and any write action still goes through repo ownership + a valid PAT.
+>   - **Browser sessions** are cookie-based (no server-side store), so they cannot be selectively revoked; a removed user's session simply lapses when the cookie expires or they sign out. With `REGISTRY_ANONYMOUS_PULL=true` (default) web browsing is open anyway; with `false` it needs a signed-in session. Any write action still goes through repo ownership + a valid PAT.
 > - Domains are matched ASCII/punycode and case-insensitively (a single trailing dot is ignored). Provide already-encoded punycode for non-ASCII domains; Unicode IDNA normalization is not performed.
 > - A value that is set but contains no valid domains (e.g. `,`) fails closed at boot rather than silently allowing everyone.
 
@@ -284,6 +284,8 @@ This registry accepts **single-platform V2 Schema 2** manifests in either Docker
 
 ## Web UI Features
 
+The repository list and detail, tag detail and tag history pages are public when `REGISTRY_ANONYMOUS_PULL=true` (default) and redirect an anonymous visitor to sign in when it is `false`. The Help and sign-in pages are always public.
+
 ### Repository Index (`GET /`)
 
 - Responsive card grid (1 column on mobile, 2 on tablet, 3 on desktop).
@@ -374,7 +376,7 @@ Error mapping in `V2::BaseController#rescue_from`:
 | `GET` | `/v2/:name/tags/list` | `v2/tags#index` | Tag list, paginated (supports `:ns/:name` namespaced repos) |
 | `GET`/`HEAD` | `/v2/:name/manifests/:reference` | `v2/manifests#show` | Fetch manifest by tag or digest |
 | `PUT` | `/v2/:name/manifests/:reference` | `v2/manifests#update` | Push manifest |
-| `DELETE` | `/v2/:name/manifests/:reference` | `v2/manifests#destroy` | Delete manifest |
+| `DELETE` | `/v2/:name/manifests/:reference` | `v2/manifests#destroy` | By digest: delete the manifest and all its tags. By tag: delete only that tag (the manifest stays until GC collects it untagged) |
 | `GET`/`HEAD` | `/v2/:name/blobs/:digest` | `v2/blobs#show` | Stream blob via `send_file` (supports `SENDFILE_HEADER`) |
 | `DELETE` | `/v2/:name/blobs/:digest` | `v2/blobs#destroy` | Delete an unreferenced blob unused for an hour (else `409 BLOB_REFERENCED` / `409 DENIED`) |
 | `POST` | `/v2/:name/blobs/uploads` | `v2/blob_uploads#create` | Start upload / monolithic / cross-repo mount |
@@ -451,8 +453,8 @@ Managed by Solid Queue. Recurring schedules live in `config/recurring.yml`.
 
 | Job | Schedule | Purpose |
 |-----|----------|---------|
-| `CleanupOrphanedBlobsJob` | Every 30 min | (1) Delete unreferenced `Blob` rows unused for an hour, re-checking references and the grace on the reloaded row; (2) destroy manifests with no attached tags, each in one transaction with its blob ref decrements and the repository size; (3) remove upload sessions idle for 24 hours (`BlobStore::UPLOAD_TTL`), directory and row. |
-| `EnforceRetentionPolicyJob` | Daily 3 AM | Runs only when `RETENTION_ENABLED=true`. Finds manifests where `last_pulled_at < now − RETENTION_DAYS_WITHOUT_PULL` (or NULL) **and** `pull_count < RETENTION_MIN_PULL_COUNT`. Skips `latest` if `RETENTION_PROTECT_LATEST=true`. Skips any tag where `repository.tag_protected?` is true. Deletes each remaining tag with its `TagEvent(action: "delete", actor: "retention-policy")` in one transaction under the repository lock, re-checking protection there. |
+| `CleanupOrphanedBlobsJob` | Every 30 min | (1) Delete unreferenced `Blob` rows unused for an hour, re-checking references and the grace on the reloaded row; (2) destroy manifests with no attached tags once they have been untagged for 24 hours (`Manifest::UNTAGGED_GRACE_PERIOD`, counted from `untagged_at`), each in one transaction with its blob ref decrements and the repository size; (3) remove upload sessions idle for 24 hours (`BlobStore::UPLOAD_TTL`), directory and row. |
+| `EnforceRetentionPolicyJob` | Daily 3 AM | Runs only when `RETENTION_ENABLED=true`. Finds manifests where `last_pulled_at < now − RETENTION_DAYS_WITHOUT_PULL` (or NULL) **and** `pull_count < RETENTION_MIN_PULL_COUNT`, and among their tags only those last pushed before the same threshold (`tags.updated_at`). Skips `latest` if `RETENTION_PROTECT_LATEST=true`. Skips any tag where `repository.tag_protected?` is true. Deletes each remaining tag with its `TagEvent(action: "delete", actor: "retention-policy")` in one transaction under the repository lock, re-checking the push time and protection there. |
 | `PruneOldEventsJob` | Daily 4 AM | Batch-deletes `PullEvent` rows with `occurred_at < 90.days.ago`. |
 | `clear_solid_queue_finished_jobs` | Hourly at :12 | Clears finished Solid Queue jobs in batches. |
 
@@ -467,7 +469,7 @@ Retention is **opt-in** and governed by four environment variables:
 - `RETENTION_MIN_PULL_COUNT` — minimum lifetime pulls to keep (default `5`).
 - `RETENTION_PROTECT_LATEST` — always keep `latest` (default `true`).
 
-A manifest is a candidate for expiration only if **both** `last_pulled_at < threshold` (or NULL) **and** `pull_count < min_pull_count` hold.
+A manifest is a candidate for expiration only if **both** `last_pulled_at < threshold` (or NULL) **and** `pull_count < min_pull_count` hold. Of a candidate's tags, only those whose own last push is older than the threshold are deleted: a tag's push time (`updated_at`) is set when it is created or moved, and refreshed when the same digest is pushed to it again. A tag pushed inside the window is kept even on a manifest with an old pull history.
 
 **Interaction with tag protection:** the retention job additionally calls `repository.tag_protected?(tag.name)` and skips protected tags. Retention cannot override explicit protection policies.
 
@@ -482,7 +484,7 @@ Blob storage uses reference counting:
 - When `references_count` reaches 0, the blob becomes eligible for deletion once it has been unused for an hour (`Blob::GRACE_PERIOD`; upload, mount, HEAD and GET refresh `updated_at`, at most every five minutes for ordinary access, so the grace left after an access can be 55 minutes). `CleanupOrphanedBlobsJob` reloads the row and re-checks references and the grace before deleting. This narrows, but does not close, the race with a concurrent push or mount: there is no lock, so a reference or mount that lands after the last check and before the file delete can still lose the blob.
 - A direct `DELETE /v2/:name/blobs/:digest` applies the same rules: `409 BLOB_REFERENCED` while a manifest references the blob, `409 DENIED` within the grace. The same unlocked race after its last check applies.
 
-Web UI tag deletion only destroys the `Tag` row — the corresponding `Manifest` is left for the orphan sweep on the next job run. This keeps delete operations fast and makes deletion undoable until GC catches up.
+Web UI tag deletion and a registry `DELETE /v2/:name/manifests/<tag>` only destroy the `Tag` row — the corresponding `Manifest` is left for the orphan sweep. A manifest without tags is kept for 24 hours (`Manifest::UNTAGGED_GRACE_PERIOD`) counted from `manifests.untagged_at`: the time its last tag was deleted or moved to another manifest, or, for a manifest pushed by digest only, the time it was stored. The sweep re-checks the tags and the grace under the repository lock. Within the grace the manifest can still be pulled by digest and re-tagged by pushing it again. To delete an image right away, delete it by digest.
 
 Other sweeps handled by the same job: upload sessions with no new chunk for 24 hours (or none since the session started), directory and `BlobUpload` row together.
 
@@ -494,7 +496,7 @@ Two independent event streams are recorded by the system:
 
 **`PullEvent` — per-pull observability.** Emitted on every authenticated `GET /v2/:name/manifests/:ref`; anonymous pulls only update `pull_count` and `last_pulled_at`. Captures `user_agent`, `remote_ip`, `tag_name` (nil if pulled by digest), `occurred_at`, plus the associated `manifest_id` and `repository_id`. Pruned after 90 days by `PruneOldEventsJob`.
 
-**`TagEvent` — immutable change log.** Emitted by `ManifestProcessor` (create/update), `V2::ManifestsController#destroy` (delete, one per attached tag), `TagsController#destroy` (Web UI delete), and `EnforceRetentionPolicyJob` (delete, actor `"retention-policy"`); each delete writes its row in the same transaction as the delete. The `actor` column records the signed-in user's email for authenticated V2 / Web UI changes, `"retention-policy"` for auto-expirations, and `"anonymous"` for legacy rows. Surfaced in the Web UI on the tag history page via the `TagEvent#display_actor` helper (which wraps system actors in angle brackets, e.g. `<system: retention-policy>`). Not auto-pruned.
+**`TagEvent` — immutable change log.** Emitted by `ManifestProcessor` (create/update), `V2::ManifestsController#destroy` (delete: one per attached tag for a digest reference, one for a tag reference), `TagsController#destroy` (Web UI delete), and `EnforceRetentionPolicyJob` (delete, actor `"retention-policy"`); each delete writes its row in the same transaction as the delete. The `actor` column records the signed-in user's email for authenticated V2 / Web UI changes, `"retention-policy"` for auto-expirations, and `"anonymous"` for legacy rows. Surfaced in the Web UI on the tag history page via the `TagEvent#display_actor` helper (which wraps system actors in angle brackets, e.g. `<system: retention-policy>`). Not auto-pruned.
 
 ---
 

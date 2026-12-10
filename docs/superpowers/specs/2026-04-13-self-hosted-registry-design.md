@@ -809,7 +809,7 @@ class CleanupOrphanedBlobsJob < ApplicationJob
 
   def perform
     # 1. references_count == 0인 Blob → 재확인 후 디스크+DB 삭제
-    # 2. Tag 없는 Manifest 정리
+    # 2. Tag 없는 Manifest 정리 (마지막 태그가 없어진 뒤 24시간 유예, ADR-0006)
     # 3. uploads/ 1시간 이상 된 임시 파일 정리
     # 4. tmp/exports/ 1시간 이상 된 tar 정리
     # 5. tmp/imports/ completed/failed + 24시간 이상 된 tar 정리
@@ -835,8 +835,10 @@ class EnforceRetentionPolicyJob < ApplicationJob
       .where('last_pulled_at < ? OR last_pulled_at IS NULL', policy.days_without_pull.days.ago)
       .where('pull_count < ?', policy.min_pull_count)
 
+    # 태그 자신의 마지막 push 시각도 threshold 이전이어야 삭제한다 (ADR-0005)
     stale_manifests.find_each do |manifest|
-      manifest.tags.where.not(name: 'latest').find_each do |tag|
+      manifest.tags.where.not(name: 'latest')
+        .where('tags.updated_at < ?', policy.days_without_pull.days.ago).find_each do |tag|
         tag.destroy
         TagEvent.create!(
           repository: manifest.repository,
@@ -858,7 +860,7 @@ end
 # DB에 저장 또는 환경변수로 설정
 # 초기에는 환경변수로 단순하게:
 RETENTION_ENABLED=false              # 기본 비활성
-RETENTION_DAYS_WITHOUT_PULL=90       # N일간 pull 없으면 대상
+RETENTION_DAYS_WITHOUT_PULL=90       # N일간 pull 없고 태그도 N일 넘게 push되지 않았으면 대상
 RETENTION_MIN_PULL_COUNT=5           # 최소 N회 이상 pull된 이미지는 제외
 RETENTION_PROTECT_LATEST=true        # latest tag 보호
 ```

@@ -94,12 +94,13 @@
 
 - **Preconditions**: authenticated V2 client with delete access; manifest + tags exist.
 - **Steps**: `DELETE /v2/<name>/manifests/<tag-or-digest>`.
-- **Expected**: 202 Accepted. Manifest destroyed, tags cascade-deleted, TagEvents recorded, layer blob `references_count` decremented.
+- **Expected**: 202 Accepted. By digest: manifest destroyed, its tags cascade-deleted, one TagEvent per tag, layer blob `references_count` decremented. By tag (OCI "Deleting tags", ADR-0007): only that tag deleted with one TagEvent; the manifest, its other tags and the blob references stay, and a manifest left without tags is collected by GC after the 24-hour untagged grace (UC-JOB-001).
 - **Edge cases**:
-  - **e1**: tag protected by policy → 409 + `DENIED`.
+  - **e1**: tag protected by policy → 409 + `DENIED`. By tag only the named tag's protection is judged; by digest any protected tag on the manifest refuses the whole delete.
   - **e2**: delete by digest that points to manifest with multiple tags — all tags cascade-deleted.
-  - **e3**: unknown manifest → 404 + `MANIFEST_UNKNOWN`.
+  - **e3**: unknown manifest or tag → 404 + `MANIFEST_UNKNOWN`.
   - **e4**: unauthenticated → 401.
+  - **e5**: delete by tag of a manifest with other tags — only the named tag is removed.
   - **e5**: authenticated writer (not admin/owner) → 403 + `DENIED`.
   - **e6**: blob reference counts drop to 0 — blobs remain (auto-cleanup by CleanupOrphanedBlobsJob).
 
@@ -217,7 +218,7 @@
 
 ### UC-UI-001: Repository list (`GET /`)
 
-- **Preconditions**: any visitor.
+- **Preconditions**: any visitor when `REGISTRY_ANONYMOUS_PULL=true` (default); a signed-in user when `false` (anonymous visitors are redirected to `/sign_in`, see UC-AUTH-015).
 - **Steps**: open `/`.
 - **Expected**: grid of repositories renders; nav shows "Sign in" (anonymous) or email + Tokens + Sign out.
 - **Edge cases**:
@@ -518,12 +519,13 @@
 ### UC-AUTH-015: Repository visibility
 
 - **Status**: ✅ BY-DESIGN. This application is single-tenant / public-only by intent. There is no private/public gating in the data model (no `Repository#visibility` column, no `Membership#viewer` role) because the operational pattern is "every authenticated user inside the trust boundary may read every repo." If this ever changes, the data model + every list/show controller need a coordinated migration; that would be a Pipeline-Phases feature, not a test gap.
-- **Preconditions**: any signed-in or anonymous user.
+- **Preconditions**: any signed-in user; an anonymous user when `REGISTRY_ANONYMOUS_PULL=true`.
 - **Steps**: `GET /repositories` and `GET /repositories/:name`.
-- **Expected**: all repos visible to everyone (no per-repo gating).
+- **Expected**: all repos visible to every reader allowed in (no per-repo gating).
 - **Edge cases**:
-  - **e1**: anonymous user — `RepositoriesController#index`/`#show` have no auth filter (locked in by `test/controllers/repositories_controller_test.rb` "GET /repositories/:name renders for anonymous" + "GET / renders empty state for anonymous").
+  - **e1**: anonymous user with `REGISTRY_ANONYMOUS_PULL=true` (default) — repository list/detail, tag detail and tag history render (locked in by `test/controllers/repositories_controller_test.rb` "GET /repositories/:name renders for anonymous" + "GET / renders empty state for anonymous").
   - **e2**: threat-model rationale — single-tenant deployment; see Wave 6 closure note in `docs/qa-audit/QA_REPORT.md`.
+  - **e3**: anonymous user with `REGISTRY_ANONYMOUS_PULL=false` — the same pages redirect to `/sign_in`, before the repository lookup; Help stays public (ADR-0008, `test/integration/web_read_access_test.rb`).
 
 ### UC-AUTH-016: Session cookie hygiene
 
@@ -551,7 +553,7 @@
 
 - **Preconditions**: SolidQueue running; orphan data exists.
 - **Steps**: trigger job (cron or manually).
-- **Expected**: Blobs with `references_count=0` removed from DB + FS; Manifests without Tags destroyed; upload sessions older than 1 hour cleaned.
+- **Expected**: Blobs with `references_count=0` removed from DB + FS; Manifests without Tags destroyed once `untagged_at` (last tag deleted or moved away, or digest-only store) is more than 24 hours old (ADR-0006); upload sessions idle for 24 hours cleaned.
 - **Edge cases**:
   - **e1**: blob refs_count incremented mid-loop — reload before destroy re-checks and skips.
   - **e2**: batch interruption — next run continues (BATCH_SIZE=100).
@@ -559,23 +561,27 @@
   - **e4**: blob file present, DB row gone — not addressed by this job (known FS drift).
   - **e5**: stale upload dir with unparseable timestamp → skipped silently.
   - **e6**: stale upload across DST / timezone change.
+  - **e7**: an old manifest right after its tag moves to a new manifest survives the next run; it is destroyed after 24 hours.
+  - **e8**: a digest-only push survives the next run; it is destroyed 24 hours after it was stored.
 
 ### UC-JOB-002: EnforceRetentionPolicyJob
 
 - **Preconditions**: `RETENTION_ENABLED=true`.
 - **Steps**: run job.
-- **Expected**: for each manifest past threshold, delete each unprotected tag via TagEvent(action: "delete", actor: "retention-policy"); protected and `latest` tags (when `RETENTION_PROTECT_LATEST=true`) skipped.
+- **Expected**: for each manifest past threshold, delete each unprotected tag whose own last push (`tags.updated_at`) is also older than the threshold, via TagEvent(action: "delete", actor: "retention-policy"); protected and `latest` tags (when `RETENTION_PROTECT_LATEST=true`) and tags pushed inside the window skipped (ADR-0005).
 - **Edge cases**:
   - **e1**: `RETENTION_ENABLED=false` (default) → no-op.
   - **e2**: `RETENTION_ENABLED` lowercase `"true"` vs any other value — case-sensitive string check.
   - **e3**: ENV coercion — non-numeric `RETENTION_DAYS_WITHOUT_PULL` → `to_i` returns 0 → all manifests match.
-  - **e4**: manifest with `last_pulled_at=NULL` + `pull_count=0` → matches (OR with NULL).
+  - **e4**: manifest with `last_pulled_at=NULL` + `pull_count=0` → matches (OR with NULL), but its tags are deleted only when last pushed before the threshold; a tag pushed just now survives.
   - **e5**: `semver` policy — `v1.0.0`, `v1`, `v1.0`, `v1.0.0-rc`, `v1.0.0+build` boundary matches.
   - **e6**: `all_except_latest` — only `latest` protected.
   - **e7**: `custom_regex` — invalid regex causes job error? confirm rescue path.
   - **e8**: multiple tags on same manifest — each evaluated independently.
   - **e9**: concurrent tag delete by user — `manifest.tags.find_each` re-queries safely.
   - **e10**: retention actor string, not Identity instance → TagEvent accepts string.
+  - **e11**: new tag pushed onto an old, rarely pulled manifest → the new tag survives; the manifest's old tags are still deleted.
+  - **e12**: old tag re-pushed with the same digest → push time refreshed (no TagEvent), tag survives.
 
 ### UC-JOB-003: PruneOldEventsJob
 

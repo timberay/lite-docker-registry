@@ -24,6 +24,33 @@ collects the entries for the next release until it is tagged.
 - **Manifest body and config blob capped at 4 MiB each** — a larger manifest is
   rejected with `413 MANIFEST_INVALID`, a larger config blob with
   `400 MANIFEST_INVALID`, before anything is stored. Layer uploads are not capped.
+- **`DELETE /v2/<repo>/manifests/<tag>` deletes only that tag** — as the OCI
+  distribution spec defines tag deletion; it records one `TagEvent` and judges
+  only that tag's protection (`409 DENIED`). A digest reference still deletes the
+  manifest and all its tags
+  ([ADR-0007](docs/decisions/ADR-0007-tag-reference-delete-removes-only-the-tag.md)).
+  **Upgrade action:** delete images by digest
+  (`DELETE /v2/<repo>/manifests/sha256:…`, digest from the `Docker-Content-Digest`
+  header). A manifest left without tags is collected after the 24-hour grace below.
+- **Untagged manifests are kept for 24 hours** — GC deletes a manifest without
+  tags only 24 hours after it lost its last tag (tag moved or deleted) or, for a
+  digest-only push, after it was stored; a new `manifests.untagged_at` column
+  records that time
+  ([ADR-0006](docs/decisions/ADR-0006-untagged-manifest-gc-grace.md)).
+  **Upgrade action:** none; the migration runs on boot with `db:prepare` and gives
+  manifests that are already untagged the upgrade time, so they get the full grace.
+  Disk space from a replaced image is reclaimed a day later than before.
+- **Retention keeps recently pushed tags** — with `RETENTION_ENABLED=true`, a tag
+  is deleted only when its own last push is also older than
+  `RETENTION_DAYS_WITHOUT_PULL`; re-pushing a tag with the same digest refreshes
+  that time ([ADR-0005](docs/decisions/ADR-0005-retention-judges-each-tag-on-its-push-time.md)).
+  **Upgrade action:** none; retention may delete fewer tags than before.
+- **Web UI read pages follow `REGISTRY_ANONYMOUS_PULL`** — with `false`, the
+  repository list and detail, tag detail and tag history pages redirect anonymous
+  visitors to sign in; with `true` (default) they stay public
+  ([ADR-0008](docs/decisions/ADR-0008-web-read-pages-follow-anonymous-pull.md)).
+  **Upgrade action:** installs with `REGISTRY_ANONYMOUS_PULL=false` need a Web UI
+  sign-in to browse.
 
 ### Changes
 

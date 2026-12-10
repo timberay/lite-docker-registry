@@ -22,3 +22,7 @@ Append-only log. Each ADR captures one decision: what was decided, why, and the 
 | 0002 | Pre-commit excludes encrypted credentials and gates rubocop on the bundle | Accepted | 2026-06-08 |
 | 0003 | Transition lifecycle stage from Setup to Launch | Accepted | 2026-12-07 |
 | 0004 | Challenge the registry ping so `docker login` and `docker push` work with anonymous pull on | Accepted | 2026-12-08 |
+| 0005 | Retention deletes a tag only when the tag's own last push is older than the window | Accepted | 2026-12-10 |
+| 0006 | GC keeps a tagless manifest for 24 hours after it lost its last tag | Accepted | 2026-12-10 |
+| 0007 | A tag-reference manifest DELETE removes only that tag | Accepted | 2026-12-10 |
+| 0008 | Web read pages require sign-in when anonymous pull is off | Accepted | 2026-12-10 |
