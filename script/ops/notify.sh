@@ -72,10 +72,14 @@ sys.stdout.write(json.dumps({"text": sys.stdin.buffer.read().decode("utf-8", "re
 ')
 
 # The URL goes to curl through a config file descriptor, not argv, so it does
-# not show up in the process list. Only a 2xx answer counts as delivered;
-# curl does not follow redirects here, so a 3xx means nothing was received.
-if ! code=$(curl -sS --max-time 10 -H 'Content-Type: application/json' \
-  --data-binary @- -K <(printf 'url = "%s"\n' "$url") -o /dev/null \
+# not show up in the process list; \ and " are escaped for the quoted config
+# value, and --globoff keeps [ ] { } literal. Only a 2xx answer counts as
+# delivered; curl does not follow redirects here, so a 3xx means nothing was
+# received.
+config_url=${url//\\/\\\\}
+config_url=${config_url//\"/\\\"}
+if ! code=$(curl -sS --globoff --max-time 10 -H 'Content-Type: application/json' \
+  --data-binary @- -K <(printf 'url = "%s"\n' "$config_url") -o /dev/null \
   -w '%{http_code}' <<<"$body"); then
   echo "notify.sh: sending $check $state failed" >&2
   exit 1

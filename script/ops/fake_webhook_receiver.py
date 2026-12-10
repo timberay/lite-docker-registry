@@ -4,7 +4,8 @@
 Usage: fake_webhook_receiver.py <port-file> <received-file>
 
 Listens on 127.0.0.1 on a free port and writes that port to <port-file>.
-Each POST body is appended to <received-file> as one line, then answered 200.
+Each POST body is appended to <received-file> as one line, and its request
+path to <received-file>.paths, then answered 200.
 POSTs to a path starting with /fail are not recorded and are answered 500,
 and to /redirect are not recorded and are answered 302, so a test can make a
 send fail.
@@ -29,6 +30,8 @@ def main():
             else:
                 with open(received_file, "ab") as f:
                     f.write(body.replace(b"\n", b" ") + b"\n")
+                with open(received_file + ".paths", "a") as f:
+                    f.write(self.path + "\n")
                 self.send_response(200)
             self.end_headers()
 

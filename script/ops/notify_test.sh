@@ -151,10 +151,29 @@ done
 printf 'http://127.0.0.1:%s/hook\n' "$(cat "$work/port2")" >"$NOTIFY_WEBHOOK_FILE"
 run_expect "after a failed send the same state is retried" 0 9 urlcheck warning "x"
 
+# The URL is sent exactly as written: no curl globbing of [ ] { }, a " kept,
+# and the URL (a secret) never printed.
+port2=$(cat "$work/port2")
+path='/hook?x=[1-3]&y={a,b}&q="z"&k=SECRETKEY'
+printf 'http://127.0.0.1:%s%s\n' "$port2" "$path" >"$NOTIFY_WEBHOOK_FILE"
+run_expect "URL with [ ] { } \" sends once" 0 10 urlchars ok "x"
+if [ "$(tail -n 1 "$work/received.paths")" = "$path" ] && ! grep -q SECRETKEY "$work/stderr"; then
+  pass "URL with [ ] { } \" arrives unchanged, not printed"
+else
+  fail "URL with [ ] { } \" arrives unchanged, not printed: $(tail -n 1 "$work/received.paths")"
+fi
+printf 'http://127.0.0.1:%s/hook?x=[abc&k=SECRETKEY\n' "$port2" >"$NOTIFY_WEBHOOK_FILE"
+run_expect "URL with an unclosed [ sends once" 0 11 urlbracket ok "x"
+if [ "$(tail -n 1 "$work/received.paths")" = "/hook?x=[abc&k=SECRETKEY" ] && ! grep -q SECRETKEY "$work/stderr"; then
+  pass "URL with an unclosed [ arrives unchanged, not printed"
+else
+  fail "URL with an unclosed [ arrives unchanged, not printed: $(tail -n 1 "$work/received.paths")"
+fi
+
 # Usage errors.
-run_expect "unknown state exits non-zero" nonzero 9 backup broken "x"
-run_expect "check name with a slash exits non-zero" nonzero 9 ../backup ok "x"
-run_expect "missing message exits non-zero" nonzero 9 backup ok
+run_expect "unknown state exits non-zero" nonzero 11 backup broken "x"
+run_expect "check name with a slash exits non-zero" nonzero 11 ../backup ok "x"
+run_expect "missing message exits non-zero" nonzero 11 backup ok
 
 if [ "$failures" -ne 0 ]; then
   printf '%d check(s) failed\n' "$failures"
