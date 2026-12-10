@@ -270,6 +270,89 @@ class V2::ManifestsControllerTest < ActionDispatch::IntegrationTest
     assert_equal 0, repo.tags.count
   end
 
+  # --- INT-06: a tag reference deletes only that tag (OCI "Deleting tags") ---
+
+  test "DELETE by tag removes only that tag, records its delete event and keeps the manifest" do
+    layer = store_layer(@blob_store, 10)
+    manifest = push_manifest(@blob_store, @repo_name, [ layer ], tag: "v1")
+    push_manifest(@blob_store, @repo_name, [ layer ], tag: "latest")
+
+    delete "/v2/#{@repo_name}/manifests/v1", headers: basic_auth_for
+
+    assert_response 202
+    assert_equal [ "latest" ], @repo.tags.pluck(:name)
+    assert Manifest.exists?(manifest.id), "a tag delete must not delete the manifest"
+    assert_equal 1, references_count(layer)
+    event = TagEvent.where(repository: @repo, tag_name: "v1", action: "delete").sole
+    assert_equal manifest.digest, event.previous_digest
+    assert_equal "tonny@timberay.com", event.actor
+    assert_equal identities(:tonny_google).id, event.actor_identity_id
+    assert_equal 0, TagEvent.where(repository: @repo, tag_name: "latest", action: "delete").count
+  end
+
+  test "DELETE of the last tag leaves the manifest tagless, pullable by digest, with its GC grace started" do
+    manifest = push_manifest(@blob_store, @repo_name, [ store_layer(@blob_store, 10) ], tag: "v1")
+
+    freeze_time do
+      delete "/v2/#{@repo_name}/manifests/v1", headers: basic_auth_for
+
+      assert_response 202
+      assert_equal Time.current, manifest.reload.untagged_at
+    end
+
+    get "/v2/#{@repo_name}/manifests/#{manifest.digest}", headers: basic_auth_for
+    assert_response 200
+    get "/v2/#{@repo_name}/manifests/v1", headers: basic_auth_for
+    assert_response 404
+  end
+
+  test "DELETE by an unknown tag answers MANIFEST_UNKNOWN and changes nothing" do
+    push_manifest(@blob_store, @repo_name, [ store_layer(@blob_store, 10) ], tag: "v1")
+    before = delete_state(@repo)
+
+    delete "/v2/#{@repo_name}/manifests/nope", headers: basic_auth_for
+
+    assert_response 404
+    assert_equal "MANIFEST_UNKNOWN", JSON.parse(response.body)["errors"].first["code"]
+    assert_equal before, delete_state(@repo)
+  end
+
+  test "DELETE by tag judges only that tag's protection" do
+    @repo.update!(tag_protection_policy: "semver")
+    layer = store_layer(@blob_store, 10)
+    push_manifest(@blob_store, @repo_name, [ layer ], tag: "v1.0.0")
+    push_manifest(@blob_store, @repo_name, [ layer ], tag: "dev")
+
+    delete "/v2/#{@repo_name}/manifests/dev", headers: basic_auth_for
+
+    assert_response 202
+    assert_equal [ "v1.0.0" ], @repo.tags.pluck(:name)
+  end
+
+  test "DELETE by tag honors a protection policy changed after the request loaded the repository" do
+    @repo.update!(tag_protection_policy: "custom_regex", tag_protection_pattern: "^keep-")
+    push_manifest(@blob_store, @repo_name, [ store_layer(@blob_store, 10) ], tag: "release-1")
+    before = delete_state(@repo)
+
+    on_delete_authorization(-> { @repo.update!(tag_protection_pattern: "^release-") }) do
+      delete "/v2/#{@repo_name}/manifests/release-1", headers: basic_auth_for
+    end
+
+    assert_response 409
+    assert_equal "release-1", JSON.parse(response.body)["errors"].first["detail"]["tag"]
+    assert_equal before, delete_state(@repo), "a refused delete must leave no audit row or partial delete"
+  end
+
+  test "DELETE by tag by a non-member returns 403 and keeps the tag" do
+    push_manifest(@blob_store, @repo_name, [ store_layer(@blob_store, 10) ], tag: "v1")
+
+    delete "/v2/#{@repo_name}/manifests/v1",
+           headers: basic_auth_for(pat_raw: CAROL_CLI_RAW, email: "carol@timberay.com")
+
+    assert_response 403
+    assert @repo.tags.exists?(name: "v1")
+  end
+
   test "PUT stores a manifest with the same layer twice and DELETE releases both references" do
     layer = { mediaType: "application/vnd.docker.image.rootfs.diff.tar.gzip", size: @layer_content.bytesize, digest: @layer_digest }
     payload = JSON.parse(@manifest_payload).merge("layers" => [ layer, layer ]).to_json

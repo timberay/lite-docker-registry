@@ -26,7 +26,7 @@ class RetentionOwnershipInteractionTest < ActionDispatch::IntegrationTest
       media_type: "application/vnd.docker.distribution.manifest.v2+json",
       payload: "{}", size: 2, pull_count: 0, last_pulled_at: 120.days.ago
     )
-    manifest.tags.create!(repository: repo, name: "old-release")
+    manifest.tags.create!(repository: repo, name: "old-release", pushed_at: 120.days.ago)
 
     assert_difference -> { TagEvent.where(actor: "retention-policy").count }, +1 do
       assert_difference -> { repo.tags.count }, -1 do
@@ -52,7 +52,7 @@ class RetentionOwnershipInteractionTest < ActionDispatch::IntegrationTest
       media_type: "application/vnd.docker.distribution.manifest.v2+json",
       payload: "{}", size: 2, pull_count: 0, last_pulled_at: 120.days.ago
     )
-    manifest.tags.create!(repository: repo, name: "v1.0.0")
+    manifest.tags.create!(repository: repo, name: "v1.0.0", pushed_at: 120.days.ago)
 
     assert_no_difference -> { repo.tags.count } do
       EnforceRetentionPolicyJob.perform_now
@@ -76,7 +76,7 @@ class RetentionOwnershipInteractionTest < ActionDispatch::IntegrationTest
       media_type: "application/vnd.docker.distribution.manifest.v2+json",
       payload: "{}", size: 2, pull_count: 0, last_pulled_at: 120.days.ago
     )
-    manifest.tags.create!(repository: repo, name: "stale-tag")
+    manifest.tags.create!(repository: repo, name: "stale-tag", pushed_at: 120.days.ago)
 
     # assert_nothing_raised: if authorize_for! leaked, Auth::Unauthenticated would raise here
     assert_nothing_raised do

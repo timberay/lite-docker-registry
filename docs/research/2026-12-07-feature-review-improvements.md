@@ -690,3 +690,31 @@ ADR-0003은 Launch 단계에서 호환성이 깨지는 변경마다 마이그레
 6. **잠금 없는 경합**: 삭제·정리 경로는 트랜잭션과 재확인으로 막았지만, 마지막 확인과 파일 삭제 사이의 경합은 기획대로 남는다. 블롭 접근 시각을 5분 간격으로 쓰므로 접근 직후 남은 유예가 55분까지 짧아질 수 있다.
 7. **그대로 남은 묶음**: 1묶음의 운영 데이터 조사(SEC-01 권장 방안 4·5번, INT-09 권장 방안 3번)와 3묶음 전부(INT-01, INT-05 + INT-06, AUTH-03, AUTH-01·AUTH-02, OPS-05, SEC-03, OPS-02·OPS-03 실측, DOC-01–04).
 8. **배포 준비**: 다음 배포판은 호환성이 깨지는 변경(`GET /v2/` 401, `PUMA_THREADS` 무시, 4MiB 상한)을 담으므로 유의적 버전 기준으로 MAJOR 대상이다. 버전 이름과 `PROJECT_STATE.md` 갱신은 소유자가 정한다. 레이어 색인 마이그레이션은 기동할 때 `db:prepare`로 적용된다.
+
+### 7.5 3묶음 결정 항목 반영 (2026-12-10)
+
+7.3절 3묶음 가운데 소유자가 2026-12-10에 정한 네 항목(INT-01, INT-05, INT-06, AUTH-03)을 반영했다.  
+네 항목 모두 문서에 적힌 동작을 바꾸므로, ADR-0003에 따라 항목마다 ADR(0005–0008), `CHANGELOG.md` `Unreleased`의 호환성 파괴 항목과 업그레이드 조치, `docs/INSTALL.md` Upgrading 안내를 더했다.  
+시험을 먼저 써서 실패를 확인한 뒤 구현했고, 구조 변경(삭제 순서 추출)은 동작 변경과 다른 커밋으로 나눴다.
+
+| 항목 | 소유자 결정 | 반영 | 커밋 |
+|---|---|---|---|
+| INT-01 | 매니페스트 pull 기준에 더해 태그 자신의 마지막 push 시각도 보존 기간보다 오래된 경우에만 삭제한다. 같은 태그·같은 다이제스트 재push도 push 시각을 갱신한다 | 태그의 push 시각 전용 열 `tags.pushed_at`을 더했다. 태그 생성·이동·같은 다이제스트 재push 때 기록하고(재push는 `TagEvent`도 `updated_at` 변경도 없음), `EnforceRetentionPolicyJob`이 `tags.pushed_at < 기준`인 태그만 고르고 잠금 안에서 다시 확인한다. 기존 태그의 실제 마지막 push는 알 수 없으므로 마이그레이션이 업그레이드 시각으로 채우고 `created_at`·`updated_at`(태그 정렬)은 그대로 둔다. 처음에는 기존 태그의 `updated_at`을 다시 쓰는 데이터 마이그레이션으로 고쳤다가(`5d291ed` `6c1b4fc`), 실제 시각과 정렬을 잃는다는 재리뷰 지적에 따라 이 열로 바꿨다. ADR-0005 | `93c8c7a` `5d291ed` `6c1b4fc` `b0ba42f` `da740d9` `80b4c2c`(`pushed_at` DB 기본값, 이전 판 코드의 태그 생성 호환) `e48af3e` |
+| INT-05 | 태그 없는 매니페스트는 마지막 태그가 없어진 때(태그 이동·삭제)부터, 다이제스트로만 push한 것은 저장 시각부터 24시간 유예 뒤 삭제한다 | `manifests.untagged_at` 열과 마이그레이션(이미 태그 없는 행은 마이그레이션 시각으로 채움)을 더했다. `Tag`의 생성·이동·삭제 콜백이 값을 맞추고, 다이제스트 재push는 유예를 다시 시작한다. GC는 `Manifest::UNTAGGED_GRACE_PERIOD`(24시간)이 지난 것만 고르고 잠금 안에서 다시 확인한다. 이전 판 코드가 만든 태그 없는 매니페스트처럼 `untagged_at`이 비어 있으면 GC가 그때 유예를 시작한다(같은 실행에서는 지우지 않음). ADR-0006 | `76fc6d3` `2aa12d0`(빈 `untagged_at`의 유예 시작), 그리고 이 행을 고친 문서 커밋 |
+| INT-06 | 태그 참조 DELETE는 그 태그만 지우고 `TagEvent`를 남긴다(OCI "Deleting tags"). 다이제스트 참조는 매니페스트 삭제를 유지하고, 보호 태그는 409를 유지한다 | `V2::ManifestsController#destroy`가 참조 종류로 나뉜다. 태그 참조는 그 태그의 보호만 판정하고, 남은 매니페스트는 INT-05의 유예를 따른다. ADR-0007 | `a9c2ad0`(구조) `bf1a0b7` |
+| AUTH-03 | `REGISTRY_ANONYMOUS_PULL=false`이면 웹 조회 화면(저장소 목록·상세, 태그 상세·변경 이력)도 로그인을 요구한다. `true`이면 공개를 유지한다 | `ApplicationController#require_sign_in_unless_anonymous_pull!`를 두 컨트롤러의 조회 동작 앞(저장소 조회보다 먼저)에 걸었다. Help와 로그인 화면은 공개다. ADR-0008 | `ec663ac` |
+| 문서 | — | ADR-0005–0008과 색인, `CHANGELOG.md`, `docs/INSTALL.md`(Configure 표와 Upgrading), README(설정 표, 인증 절, Web UI, 경로 표, 잡 표, Retention·Garbage Collection 절), `.env.example`, `docs/qa-audit/TEST_PLAN.md`(UC-V2-006, UC-UI-001, UC-AUTH-015, UC-JOB-001·002), 설계 문서의 보존 질의와 설정 설명 | `fbe821e`, 그리고 이 절을 더한 커밋 |
+
+시험: 보존 잡의 세 재현 경우(방금 push한 태그, 오래된 매니페스트에 새 태그, 같은 다이제스트 재push)와 선택 뒤 재push, GC의 두 경우(다이제스트로만 push, 태그 이동 직후의 오래된 매니페스트)와 태그 삭제·선택 뒤 유예 재시작·다이제스트 재push, `Tag` 콜백, 마이그레이션 채움, 태그 참조 DELETE(그 태그만 삭제·마지막 태그·없는 태그·보호 판정·정책 변경·권한), 웹 조회 화면의 로그인 요구(`test/integration/web_read_access_test.rb`)를 더했다.  
+새 기준과 어긋난 기존 시험(보존 잡이 방금 만든 태그를 지우기를 기대한 것, GC가 방금 태그가 없어진 매니페스트를 지우기를 기대한 것, 익명 pull을 꺼도 웹 태그 화면이 열리기를 기대한 UC-UI-006)은 의도를 새 기준에 맞춰 고쳤다.
+
+검증: 이 브랜치(`2aa12d0` 위에 문서 수정을 얹은 작업 트리)에서 `bin/ci` → 종료 코드 0. Setup·rubocop(`187 files inspected, no offenses detected`)·bundler-audit·importmap audit·brakeman(`No warnings found`) 통과, `bin/rails test` → `918 runs, 2922 assertions, 0 failures, 0 errors, 3 skips`, seeds 통과. 처음 반영 때(`fbe821e`)는 `908 runs, 2907 assertions`로 통과했다. 이 절을 더하거나 고친 커밋은 문서만 바꿨다.
+
+남은 것
+
+1. **자주 다시 push하는 태그**: CI가 같은 태그를 주기적으로 다시 push하면 아무도 pull하지 않아도 그 태그는 보존 정책으로 만료되지 않는다(ADR-0005의 수용한 결과).
+2. **디스크 회수 지연**: 태그를 옮기거나 지운 이미지의 공간은 24시간 유예와 블롭 유예(1시간)가 지난 뒤에 돌아온다. 바로 비우려면 다이제스트로 지운다.
+3. **콜백을 거치지 않는 태그 변경**: `untagged_at`은 `Tag` 콜백으로 맞춘다. 콘솔 등에서 `update_all`·`delete_all`로 태그를 바꾸면 값이 갱신되지 않는다. 값이 비어 있는 태그 없는 매니페스트는 GC가 지우지 않으므로 데이터 손실 쪽이 아니라 남는 쪽으로 어긋난다.
+4. **저장소 단위 읽기 권한 없음**: AUTH-03은 익명 방문자만 막는다. 로그인한 사용자는 모든 저장소를 읽는다(UC-AUTH-015의 단일 조직 전제).
+5. **배포 준비**: 7.4절 8번의 MAJOR 판단에 태그 참조 DELETE 의미 변경(INT-06)과 웹 로그인 요구(AUTH-03)가 더해진다. `untagged_at`·`pushed_at` 마이그레이션은 기동할 때 `db:prepare`로 적용된다. 버전 이름과 `PROJECT_STATE.md` 갱신은 소유자가 정한다.
+6. **그대로 남은 3묶음**: AUTH-01·AUTH-02 최소안, OPS-05, SEC-03, OPS-02·OPS-03 실측, DOC-01–04.

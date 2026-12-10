@@ -72,6 +72,9 @@ class ManifestProcessor
         os: config_data[:os],
         docker_config: config_data[:config_json]
       )
+      # A digest-only push of a tagless manifest restarts its GC grace from
+      # this store time (INT-05).
+      manifest.untagged_at = Time.current if tag_name.nil? && manifest.persisted? && manifest.tags.none?
       manifest.save!
 
       create_layers!(manifest, parsed["layers"])
@@ -165,8 +168,13 @@ class ManifestProcessor
 
     if existing_tag
       old_digest = existing_tag.manifest.digest
-      if old_digest != manifest.digest
-        existing_tag.update!(manifest: manifest)
+      if old_digest == manifest.digest
+        # Same digest again: no audit row and updated_at unchanged, but the
+        # push time is recorded so retention judges the tag on its latest push
+        # (INT-01).
+        existing_tag.update_column(:pushed_at, Time.current)
+      else
+        existing_tag.update!(manifest: manifest, pushed_at: Time.current)
         TagEvent.create!(
           repository: repository,
           tag_name: tag_name,

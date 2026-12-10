@@ -75,38 +75,22 @@ class V2::ManifestsController < V2::BaseController
     head :created
   end
 
+  # A digest reference deletes the manifest and every tag on it; a tag
+  # reference deletes only that tag (OCI distribution spec, "Deleting tags"),
+  # and a manifest left without tags is collected by GC after its grace.
   def destroy
     # Protection is judged on a freshly loaded repository under the row lock
-    # a push takes, against the manifest's current tags, and in the same
-    # transaction as the audit events, tag removal, blob ref decrements, the
-    # manifest delete and the repository size: a policy change or a tag
-    # attached before the check is honored, and a mid-sequence failure must
-    # not leak ref counts, leave dangling tag/event rows or a stale size.
+    # a push takes, against the current tags, and in the same transaction as
+    # the audit events, tag removal, blob ref decrements, the manifest delete
+    # and the repository size: a policy change or a tag attached before the
+    # check is honored, and a mid-sequence failure must not leak ref counts,
+    # leave dangling tag/event rows or a stale size.
     @repository.with_fresh_lock do |repository|
-      manifest = find_manifest!(repository, params[:reference])
-
-      manifest.tags.each { |tag| repository.enforce_tag_protection!(tag.name) }
-
-      manifest.tags.each do |tag|
-        TagEvent.create!(
-          repository: repository,
-          tag_name: tag.name,
-          action: "delete",
-          previous_digest: manifest.digest,
-          actor: current_user.email,
-          actor_identity_id: current_user.primary_identity_id,
-          occurred_at: Time.current
-        )
+      if ManifestProcessor.digest_reference?(params[:reference])
+        delete_manifest!(repository, find_manifest!(repository, params[:reference]))
+      else
+        delete_tag!(repository, params[:reference])
       end
-
-      manifest.tags.destroy_all
-
-      manifest.layers.each do |layer|
-        layer.blob.decrement!(:references_count)
-      end
-
-      manifest.destroy!
-      repository.refresh_total_size!
     end
 
     head :accepted
@@ -117,6 +101,49 @@ class V2::ManifestsController < V2::BaseController
   end
 
   private
+
+  def delete_manifest!(repository, manifest)
+    manifest.tags.each { |tag| repository.enforce_tag_protection!(tag.name) }
+
+    manifest.tags.each do |tag|
+      TagEvent.create!(
+        repository: repository,
+        tag_name: tag.name,
+        action: "delete",
+        previous_digest: manifest.digest,
+        actor: current_user.email,
+        actor_identity_id: current_user.primary_identity_id,
+        occurred_at: Time.current
+      )
+    end
+
+    manifest.tags.destroy_all
+
+    manifest.layers.each do |layer|
+      layer.blob.decrement!(:references_count)
+    end
+
+    manifest.destroy!
+    repository.refresh_total_size!
+  end
+
+  def delete_tag!(repository, name)
+    tag = repository.tags.find_by(name: name)
+    raise Registry::ManifestUnknown, "manifest '#{name}' not found" if tag.nil?
+
+    repository.enforce_tag_protection!(tag.name)
+
+    TagEvent.create!(
+      repository: repository,
+      tag_name: tag.name,
+      action: "delete",
+      previous_digest: tag.manifest.digest,
+      actor: current_user.email,
+      actor_identity_id: current_user.primary_identity_id,
+      occurred_at: Time.current
+    )
+    tag.destroy!
+  end
 
   def set_repository_for_authz
     @repository = find_repository!

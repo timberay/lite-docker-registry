@@ -46,7 +46,7 @@ time; `./install.sh --down` stops the stack but keeps your data volume.
 | `REGISTRY_ADMIN_EMAIL` | yes | Google account that owns auto-created repos / break-glass admin. See the ordering trap below. |
 | `RAILS_ASSUME_SSL` / `RAILS_FORCE_SSL` | yes (Caddy) | Keep both `true` behind Caddy. Both `false` only for plain-HTTP-no-proxy. |
 | `REGISTRY_ALLOWED_EMAIL_DOMAINS` | no | Comma-separated sign-up allowlist. Empty = any Google-verified email. |
-| `REGISTRY_ANONYMOUS_PULL` | no | `true` (default) allows reads (catalog, tags, manifests, blobs) without a token; `false` requires a PAT. `GET /v2/` always answers `401` without credentials, so Docker with the legacy image store must `docker login` even to pull. |
+| `REGISTRY_ANONYMOUS_PULL` | no | `true` (default) allows reads (catalog, tags, manifests, blobs) without a token and Web UI browsing without sign-in; `false` requires a PAT and a sign-in to browse. `GET /v2/` always answers `401` without credentials, so Docker with the legacy image store must `docker login` even to pull. |
 
 `.env` is gitignored — it holds your master key; never commit it.
 
@@ -181,9 +181,35 @@ with `REGISTRY_ANONYMOUS_PULL=true`: those users must `docker login` once per
 host. Anonymous HTTP reads (`curl`, the catalog and tag lists) keep working. Update
 any monitor that expects `GET /v2/` → `200` to expect `401`.
 
+**Deleted images with `DELETE /v2/<repo>/manifests/<tag>` before?** That call
+now removes only the named tag ([ADR-0007](decisions/ADR-0007-tag-reference-delete-removes-only-the-tag.md)).
+To delete an image, delete it by digest (`DELETE /v2/<repo>/manifests/sha256:…`;
+the digest is in the `Docker-Content-Digest` header of a manifest `GET`/`HEAD`).
+
+**Untagged manifests** are now kept for 24 hours after they lose their last tag
+([ADR-0006](decisions/ADR-0006-untagged-manifest-gc-grace.md)). The `untagged_at`
+migration runs on boot with `db:prepare`; every manifest that is already
+untagged gets the upgrade time, so GC first collects those 24 hours after the
+upgrade. Expect disk usage to drop later than before after a tag moves.
+
+**Run with `RETENTION_ENABLED=true`?** Retention now also needs a tag's own
+last push to be older than `RETENTION_DAYS_WITHOUT_PULL`
+([ADR-0005](decisions/ADR-0005-retention-judges-each-tag-on-its-push-time.md)).
+Earlier releases did not record a same-digest re-push, so the upgrade migration
+adds `tags.pushed_at` and sets it to the upgrade time for every existing tag: no
+existing tag is expired until one full window after the upgrade. Tag
+timestamps shown in the Web UI and the tag order are unchanged.
+
+**Run with `REGISTRY_ANONYMOUS_PULL=false`?** The Web UI repository and tag
+pages now need a sign-in too ([ADR-0008](decisions/ADR-0008-web-read-pages-follow-anonymous-pull.md));
+links shared with people who cannot sign in stop working. With `true`
+(default) nothing changes.
+
 **Rolling back below this release?** Once a manifest that lists the same layer
 twice is stored, the layer-index migration cannot be reverted; delete those
-manifests first.
+manifests first. The new `tags.pushed_at` and `manifests.untagged_at` columns can
+stay: the earlier release ignores them, and `pushed_at` has a database default
+for the tags it creates.
 
 **Set `PUMA_THREADS` before?** It is no longer read; Puma ignores it and takes
 its thread count from `RAILS_MAX_THREADS` (default 16). Move the value to `RAILS_MAX_THREADS` (`.env` for Compose,
