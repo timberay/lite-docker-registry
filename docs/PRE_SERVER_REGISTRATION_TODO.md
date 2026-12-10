@@ -666,8 +666,10 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
 
 - [ ] **H11. Set request/upload timeouts so large blob uploads are not killed mid-transfer**
   - **Progress (2026-12-08):** ✅ the image sets Thruster `HTTP_READ_TIMEOUT=900` and `HTTP_WRITE_TIMEOUT=900` (`0f58936`;
-    Thruster 0.1.17 defaults to 30 s; `docs/INSTALL.md` → Transfer timeouts). Open: kamal-proxy `response_timeout` defaults to
-    30 s and `config/deploy.yml` has no `proxy:` block, so D1=A can still cut at 30 s; no end-to-end transfer has been measured.
+    Thruster 0.1.17 defaults to 30 s; `docs/INSTALL.md` → Transfer timeouts). **(2026-12-10):** `config/deploy.yml` sets
+    `proxy.response_timeout: 900`; locally measured transfers of about 900 s on both paths
+    (`docs/research/2026-12-10-transfer-timeout-measurement.md`). Open: a real push/pull after deploy, and Compose downloads below
+    about 100-200 KiB/s that Puma's 10 s write limit cuts.
   - **Type:** config
   - **Files:** `config/puma.rb`, `config/deploy.yml`
   - **Why:** No rack-timeout (verified absent in Gemfile/Gemfile.lock) and `config/puma.rb` sets no `worker_timeout`/`first_data_timeout`.

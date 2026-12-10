@@ -114,14 +114,34 @@ seconds.
 To change them, set the variables in `.env` (Compose) or under `env.clear` in
 `config/deploy.yml` (Kamal); runtime values override the image.
 
-**Not measured end to end.** No transfer has been timed through either deployment
-path (Compose behind Caddy, Kamal behind kamal-proxy). Those front proxies apply
-their own limits, which these variables do not change.
+Measured locally on 2026-12-10 with this repository's image (Thruster 0.1.17,
+Puma 7.2.4) and `curl --limit-rate`; method and log lines are in
+`docs/research/2026-12-10-transfer-timeout-measurement.md`.
 
-**Kamal:** kamal-proxy's `response_timeout` defaults to 30 seconds and
-`config/deploy.yml` has no `proxy:` block yet, so on that path a slow transfer can
-be cut at 30 seconds before Thruster's 900. Set `proxy.response_timeout` when you
-add the `proxy:` block (PRE_SERVER_REGISTRATION_TODO.md B9/H11).
+**Compose (Caddy 2.11.9):** Caddy streams both ways and adds no timeout, so
+Thruster's 900 seconds bound each transfer. An 870-second upload and an
+874-second download completed; a 983-second upload was cut at 900 seconds
+(`502`), and a 971-second download at about 900 (the client saw the end at 907).
+Very slow downloads are cut much sooner: Puma closes a connection it cannot write
+to for 10 seconds (fixed in Puma's code, not configurable), and on this path Puma
+writes at the client's pace. At 100-113 KiB/s downloads were cut after 45-68
+seconds, and after 62 seconds with Puma reached directly. At 270 KiB/s and faster
+no download was cut this way (200 KiB/s ran 150 seconds without a cut).
+
+**Kamal (kamal-proxy v0.9.0, the version Kamal 2.10.1 installs):**
+`config/deploy.yml` sets `proxy.response_timeout: 900`. This is how long
+kamal-proxy waits for the app's response headers after it has forwarded the whole
+request; at the 30-second default a response that took 45 seconds to start was
+answered `504` at 30 seconds, and at 900 it completed. It does not bound the
+transfer itself. Kamal turns on kamal-proxy request and response buffering with no
+size limit: kamal-proxy reads a whole upload from the client before it forwards
+it, and a whole download from the app before it sends any of it, keeping bodies
+over 1 MB in temporary files inside the kamal-proxy container. Thruster and Puma
+see every transfer at local speed, so neither Thruster's 900 seconds nor Puma's
+10-second write limit applies to a slow client. A 983-second upload and a
+983-second download (100 KiB/s) both completed, before and after the change. Keep
+free disk space on the server for the largest layers in flight, and expect a
+download to start only after kamal-proxy has read the whole layer from the app.
 
 ### Write rate limit
 
