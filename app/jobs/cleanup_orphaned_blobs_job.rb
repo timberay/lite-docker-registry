@@ -51,7 +51,13 @@ class CleanupOrphanedBlobsJob < ApplicationJob
 
   # A tagless manifest is deleted only after Manifest::UNTAGGED_GRACE_PERIOD
   # from when it lost its last tag or was stored without one (INT-05).
+  # A release from before untagged_at leaves it NULL on the tagless manifests
+  # it creates; their grace starts now, so they are deleted after the normal
+  # grace and never in this run.
   def cleanup_orphaned_manifests
+    Manifest.left_joins(:tags).where(tags: { id: nil }, untagged_at: nil)
+            .update_all(untagged_at: Time.current)
+
     Manifest.left_joins(:tags).where(tags: { id: nil })
             .where("manifests.untagged_at < ?", Manifest::UNTAGGED_GRACE_PERIOD.ago)
             .find_each(batch_size: BATCH_SIZE) do |candidate|

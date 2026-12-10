@@ -421,6 +421,33 @@ class CleanupOrphanedBlobsJobTest < ActiveJob::TestCase
     assert Manifest.exists?(candidate.id), "a manifest untagged again after selection must get a fresh grace"
   end
 
+  # A release from before untagged_at (an old process during a deploy, or a
+  # rollback) leaves it NULL on the tagless manifests it creates.
+  test "perform starts the grace of a tagless manifest with no untagged_at, and removes it 24 hours later" do
+    repo = orphan_repo
+    manifest = push_manifest(@blob_store, repo.name, [ store_layer(@blob_store, 10) ])
+    manifest.update_columns(untagged_at: nil, created_at: 30.days.ago, updated_at: 30.days.ago)
+
+    freeze_time do
+      CleanupOrphanedBlobsJob.perform_now
+
+      assert Manifest.exists?(manifest.id), "a manifest whose grace was never started must not be deleted in the same run"
+      assert_equal Time.current, manifest.reload.untagged_at
+    end
+
+    travel(24.hours + 1.minute) { CleanupOrphanedBlobsJob.perform_now }
+    assert_not Manifest.exists?(manifest.id), "it is collected after the normal grace"
+  end
+
+  test "perform leaves untagged_at NULL on a tagged manifest" do
+    repo = orphan_repo
+    manifest = push_manifest(@blob_store, repo.name, [ store_layer(@blob_store, 10) ], tag: "kept")
+
+    CleanupOrphanedBlobsJob.perform_now
+
+    assert_nil manifest.reload.untagged_at
+  end
+
   test "a digest-only push of an untagged manifest restarts its grace" do
     repo = orphan_repo
     layers = [ store_layer(@blob_store, 10) ]
