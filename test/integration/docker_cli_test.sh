@@ -6,6 +6,13 @@ REGISTRY=${REGISTRY:-localhost:3000}
 REGISTRY_USER=${REGISTRY_USER:?set REGISTRY_USER to the user email}
 REGISTRY_TOKEN=${REGISTRY_TOKEN:?set REGISTRY_TOKEN to a personal access token}
 
+# Log in under a throwaway Docker config so the caller's saved credentials
+# are neither overwritten nor removed; on any exit, log out (clears a
+# credential helper entry if one was used) and delete the config.
+DOCKER_CONFIG=$(mktemp -d)
+export DOCKER_CONFIG
+trap 'docker logout "$REGISTRY" >/dev/null 2>&1 || true; rm -rf "$DOCKER_CONFIG"' EXIT
+
 # curl with the credentials read from a config on a file descriptor, so the
 # token never appears in the process arguments or the output.
 rcurl() {
@@ -104,7 +111,6 @@ echo "PASS: protection cleanup done"
 # Cleanup
 echo "--- Cleanup ---"
 docker rmi $REGISTRY/test-image:v1 $REGISTRY/test-image:v2 2>/dev/null || true
-docker logout "$REGISTRY" >/dev/null
 
 echo ""
 echo "=== All Docker CLI integration tests PASSED ==="
