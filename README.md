@@ -282,7 +282,7 @@ curl -H "Accept: application/vnd.docker.distribution.manifest.v2+json" \
 
 ### Supported Image Formats
 
-This registry accepts **single-platform V2 Schema 2** manifests in either Docker (`application/vnd.docker.distribution.manifest.v2+json`) or OCI (`application/vnd.oci.image.manifest.v1+json`) flavor. Multi-architecture manifest lists / image indexes are rejected with `415 Unsupported Media Type`. Build images with `--platform linux/amd64` (or the target architecture) before pushing.
+This registry accepts **single-platform V2 Schema 2** manifests in either Docker (`application/vnd.docker.distribution.manifest.v2+json`) or OCI (`application/vnd.oci.image.manifest.v1+json`) flavor. Multi-architecture manifest lists / image indexes are rejected with `415 Unsupported Media Type`. Build images with `--platform linux/amd64` (or the target architecture) before pushing. With `docker buildx` (BuildKit), also pass `--provenance=false --sbom=false`: its default attestations turn even a single-platform push into an image index, which is rejected the same way.
 
 ---
 

@@ -111,6 +111,17 @@ class V2::ManifestsControllerTest < ActionDispatch::IntegrationTest
     assert_equal "UNSUPPORTED", JSON.parse(response.body)["errors"][0]["code"]
   end
 
+  # OPS-03: BuildKit attaches provenance by default, so even a single-platform
+  # build pushes an image index; the 415 must name the flags that turn it off.
+  test "PUT /v2/:name/manifests/:reference 415 message names the provenance flags" do
+    put "/v2/#{@repo_name}/manifests/v1",
+        params: "{}",
+        headers: { "CONTENT_TYPE" => "application/vnd.oci.image.index.v1+json" }.merge(basic_auth_for)
+
+    assert_response 415
+    assert_includes JSON.parse(response.body)["errors"][0]["message"], "--provenance=false --sbom=false"
+  end
+
   test "GET /v2/:name/manifests/:reference returns manifest by tag" do
     put "/v2/#{@repo_name}/manifests/v1.0.0",
         params: @manifest_payload,

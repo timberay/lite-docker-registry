@@ -152,6 +152,9 @@
 docker build --platform linux/amd64 -t <%= @registry_host %>/myapp:v1.0.0 .
 docker push <%= @registry_host %>/myapp:v1.0.0
 
+<%# docker buildx (BuildKit) attaches attestations by default, which makes an image index; turn them off %>
+docker buildx build --platform linux/amd64 --provenance=false --sbom=false -t <%= @registry_host %>/myapp:v1.0.0 --push .
+
 <%# Or extract a single platform from an existing multi-arch image %>
 docker pull --platform linux/amd64 nginx:latest
 docker tag nginx:latest <%= @registry_host %>/nginx:latest

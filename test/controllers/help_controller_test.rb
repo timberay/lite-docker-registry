@@ -54,4 +54,12 @@ class HelpControllerTest < ActionDispatch::IntegrationTest
     assert_select "h2", text: /Sign in.*docker login/i
     assert_select "*", text: /docker login/
   end
+
+  # OPS-03: a default BuildKit push carries provenance, which makes an image
+  # index the registry rejects with 415; /help must name the flags to drop it.
+  test "GET /help names the provenance flags for single-platform pushes" do
+    get "/help"
+    assert_response :ok
+    assert_includes response.body, "--provenance=false --sbom=false"
+  end
 end
