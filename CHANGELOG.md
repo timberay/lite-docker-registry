@@ -26,9 +26,10 @@ under *Upgrading → From 2.x to 3.0.0* in [docs/INSTALL.md](docs/INSTALL.md).
 - **`PUMA_THREADS` is no longer read** — `RAILS_MAX_THREADS` (default `16`) sets both
   the Puma threads and the database pool. Move an existing `PUMA_THREADS` value to
   `RAILS_MAX_THREADS` (see *Upgrading* in [docs/INSTALL.md](docs/INSTALL.md)).
-- **Manifest body and config blob capped at 4 MiB each** — a larger manifest is
-  rejected with `413 MANIFEST_INVALID`, a larger config blob with
-  `400 MANIFEST_INVALID`, before anything is stored. Layer uploads are not capped.
+- **Manifest body and config blob capped at 4 MiB each** — a manifest body over
+  4 MiB is rejected with `413 MANIFEST_INVALID`, and a manifest whose config blob
+  is over 4 MiB with `400 MANIFEST_INVALID`; the manifest is not stored. Layer
+  uploads are not capped.
 - **`DELETE /v2/<repo>/manifests/<tag>` deletes only that tag** — as the OCI
   distribution spec defines tag deletion; it records one `TagEvent` and judges
   only that tag's protection (`409 DENIED`). A digest reference still deletes the
