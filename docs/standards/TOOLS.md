@@ -62,7 +62,7 @@ System tests (`test/system/`) drive Capybara via headless Chrome through `seleni
 bin/ci    # Runs the steps defined in config/ci.rb
 ```
 
-Pipeline steps (see `config/ci.rb`): `bin/setup --skip-server` → `bin/rubocop` → `bin/bundler-audit` → `bin/importmap audit` → `bin/brakeman` → `bin/rails test` → `RAILS_ENV=test bin/rails db:seed:replant`. System tests (`bin/rails test:system`) are commented out — enable when system test suite is stabilized.
+Pipeline steps (see `config/ci.rb`): `bin/setup --skip-server` → `bin/rubocop` → `shellcheck script/ops/*.sh` → `bin/bundler-audit` → `bin/importmap audit` → `bin/brakeman` → `bin/rails test` → `RAILS_ENV=test bin/rails db:seed:replant`. System tests (`bin/rails test:system`) are commented out — enable when system test suite is stabilized.
 
 ### Assets & Dependencies
 
