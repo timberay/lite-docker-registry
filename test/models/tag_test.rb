@@ -25,4 +25,51 @@ class TagTest < ActiveSupport::TestCase
     t2 = Tag.new(repository: repository, manifest: manifest, name: "latest")
     refute t2.valid?
   end
+
+  # --- INT-05: a manifest records when it lost its last tag ---
+
+  test "a manifest starts untagged and creating a tag clears its untagged time" do
+    assert_not_nil manifest.untagged_at, "a manifest is untagged from the moment it is stored"
+
+    Tag.create!(repository: repository, manifest: manifest, name: "v1")
+
+    assert_nil manifest.reload.untagged_at
+  end
+
+  test "moving the last tag away marks the old manifest untagged and the new one tagged" do
+    other = Manifest.create!(repository: repository, digest: "sha256:def", media_type: manifest.media_type,
+                             payload: "{}", size: 1)
+    tag = Tag.create!(repository: repository, manifest: manifest, name: "stable")
+
+    freeze_time do
+      tag.update!(manifest: other)
+
+      assert_equal Time.current, manifest.reload.untagged_at
+      assert_nil other.reload.untagged_at
+    end
+  end
+
+  test "moving one of two tags away leaves the old manifest tagged" do
+    other = Manifest.create!(repository: repository, digest: "sha256:def", media_type: manifest.media_type,
+                             payload: "{}", size: 1)
+    Tag.create!(repository: repository, manifest: manifest, name: "v1")
+    moved = Tag.create!(repository: repository, manifest: manifest, name: "stable")
+
+    moved.update!(manifest: other)
+
+    assert_nil manifest.reload.untagged_at
+  end
+
+  test "deleting the last tag marks the manifest untagged, deleting one of two does not" do
+    first = Tag.create!(repository: repository, manifest: manifest, name: "v1")
+    last = Tag.create!(repository: repository, manifest: manifest, name: "v2")
+
+    first.destroy!
+    assert_nil manifest.reload.untagged_at
+
+    freeze_time do
+      last.destroy!
+      assert_equal Time.current, manifest.reload.untagged_at
+    end
+  end
 end

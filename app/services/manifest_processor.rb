@@ -72,6 +72,9 @@ class ManifestProcessor
         os: config_data[:os],
         docker_config: config_data[:config_json]
       )
+      # A digest-only push of a tagless manifest restarts its GC grace from
+      # this store time (INT-05).
+      manifest.untagged_at = Time.current if tag_name.nil? && manifest.persisted? && manifest.tags.none?
       manifest.save!
 
       create_layers!(manifest, parsed["layers"])

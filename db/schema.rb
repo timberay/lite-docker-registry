@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_07_133653) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_10_000000) do
   create_table "blob_uploads", force: :cascade do |t|
     t.bigint "byte_offset", default: 0
     t.datetime "created_at", null: false
@@ -69,6 +69,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_133653) do
     t.integer "repository_id", null: false
     t.bigint "size", null: false
     t.datetime "updated_at", null: false
+    t.datetime "untagged_at"
     t.index ["last_pulled_at"], name: "index_manifests_on_last_pulled_at"
     t.index ["repository_id", "digest"], name: "index_manifests_on_repository_id_and_digest", unique: true
     t.index ["repository_id"], name: "index_manifests_on_repository_id"
