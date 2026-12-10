@@ -152,11 +152,15 @@
 docker build --platform linux/amd64 -t <%= @registry_host %>/myapp:v1.0.0 .
 docker push <%= @registry_host %>/myapp:v1.0.0
 
-<%# docker buildx (BuildKit) attaches attestations by default, which makes an image index; turn them off %>
+<%# docker buildx pushing straight to the registry: leave out attestations %>
 docker buildx build --platform linux/amd64 --provenance=false --sbom=false -t <%= @registry_host %>/myapp:v1.0.0 --push .
 
 <%# Or extract a single platform from an existing multi-arch image %>
 docker pull --platform linux/amd64 nginx:latest
 docker tag nginx:latest <%= @registry_host %>/nginx:latest
 docker push <%= @registry_host %>/nginx:latest</pre>
+  <p class="text-sm text-amber-600 dark:text-amber-400 mt-3">
+    When <code class="bg-amber-200 dark:bg-amber-900/30 px-1.5 py-0.5 rounded text-sm font-mono">docker buildx build --push</code> pushes straight to the registry with a builder that attaches attestations to the image (such as the docker-container driver), even a single-platform build arrives as an image index and is rejected the same way.
+    Add <code class="bg-amber-200 dark:bg-amber-900/30 px-1.5 py-0.5 rounded text-sm font-mono">--provenance=false</code> to leave out the build provenance attestation and <code class="bg-amber-200 dark:bg-amber-900/30 px-1.5 py-0.5 rounded text-sm font-mono">--sbom=false</code> to leave out an SBOM attestation.
+  </p>
 </div>

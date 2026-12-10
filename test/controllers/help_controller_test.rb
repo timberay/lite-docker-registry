@@ -61,5 +61,6 @@ class HelpControllerTest < ActionDispatch::IntegrationTest
     get "/help"
     assert_response :ok
     assert_includes response.body, "--provenance=false --sbom=false"
+    assert_select "p", text: /attestations.*image index.*--provenance=false.*--sbom=false/m
   end
 end
