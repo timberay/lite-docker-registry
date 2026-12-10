@@ -13,16 +13,20 @@ servers:
   #     - 192.168.0.1
   #   cmd: bin/jobs
 
-# Enable SSL auto certification via Let's Encrypt and allow for multiple apps on a single web server.
+# To enable SSL auto certification via Let's Encrypt, uncomment ssl and host in the proxy block below.
 # If used with Cloudflare, set encryption mode in SSL/TLS setting to "Full" to enable CF-to-app encryption.
 #
 # Using an SSL proxy like this requires turning on config.assume_ssl and config.force_ssl in production.rb!
 #
 # Don't use this when deploying to multiple web servers (then you have to terminate SSL at your load balancer).
-#
-# proxy:
-#   ssl: true
-#   host: app.example.com
+proxy:
+  # Seconds kamal-proxy waits for the app's response headers after it has
+  # forwarded the whole request (kamal-proxy default: 30, then 504). Matches
+  # Thruster's 900-second read/write timeouts (Dockerfile). It does not bound
+  # the transfer itself. See docs/INSTALL.md "Transfer timeouts".
+  response_timeout: 900
+  # ssl: true
+  # host: app.example.com
 
 # Where you keep your container images.
 registry:
