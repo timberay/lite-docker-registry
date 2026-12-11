@@ -123,6 +123,7 @@ class V2::ManifestsControllerTest < ActionDispatch::IntegrationTest
     message = JSON.parse(response.body)["errors"][0]["message"]
     assert_includes message, "docker build --platform linux/amd64 --provenance=false --sbom=false -t <image> ."
     assert_includes message, "containerd image store"
+    assert_includes message, "legacy builder (DOCKER_BUILDKIT=0)"
   end
 
   test "GET /v2/:name/manifests/:reference returns manifest by tag" do

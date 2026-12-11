@@ -163,5 +163,6 @@ docker push <%= @registry_host %>/nginx:latest</pre>
     Build attestations turn even a single-platform build into an image index, which is rejected the same way.
     Plain <code class="bg-amber-200 dark:bg-amber-900/30 px-1.5 py-0.5 rounded text-sm font-mono">docker build</code> attaches them on Docker with the containerd image store (the default for new Docker Engine 29 installs), and <code class="bg-amber-200 dark:bg-amber-900/30 px-1.5 py-0.5 rounded text-sm font-mono">docker buildx build --push</code> attaches them when it pushes straight to the registry with a builder such as the docker-container driver.
     Add <code class="bg-amber-200 dark:bg-amber-900/30 px-1.5 py-0.5 rounded text-sm font-mono">--provenance=false</code> to leave out the build provenance attestation and <code class="bg-amber-200 dark:bg-amber-900/30 px-1.5 py-0.5 rounded text-sm font-mono">--sbom=false</code> to leave out an SBOM attestation.
+    The legacy builder (<code class="bg-amber-200 dark:bg-amber-900/30 px-1.5 py-0.5 rounded text-sm font-mono">DOCKER_BUILDKIT=0</code>) does not accept these flags and adds no attestations, so leave the flags out when you use it.
   </p>
 </div>

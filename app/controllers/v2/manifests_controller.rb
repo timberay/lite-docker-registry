@@ -53,7 +53,8 @@ class V2::ManifestsController < V2::BaseController
         "Use: docker build --platform linux/amd64 --provenance=false --sbom=false -t <image> . " \
         "Attestations make even a single-platform image an image index. Plain docker build adds " \
         "them on Docker with the containerd image store, and docker buildx build --push adds them " \
-        "with a builder such as the docker-container driver; pass --provenance=false --sbom=false to both."
+        "with a builder such as the docker-container driver; pass --provenance=false --sbom=false to both. " \
+        "The legacy builder (DOCKER_BUILDKIT=0) rejects these flags and adds no attestations; leave them out there."
     end
 
     payload = read_manifest_body!
