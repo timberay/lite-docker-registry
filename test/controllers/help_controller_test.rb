@@ -63,4 +63,13 @@ class HelpControllerTest < ActionDispatch::IntegrationTest
     assert_includes response.body, "--provenance=false --sbom=false"
     assert_select "p", text: /attestations.*image index.*--provenance=false.*--sbom=false/m
   end
+
+  # OPS-03: plain docker build on the containerd image store also attaches
+  # provenance, so the docker build example must carry the flags too.
+  test "GET /help covers plain docker build on the containerd image store" do
+    get "/help"
+    assert_response :ok
+    assert_includes response.body, "docker build --platform linux/amd64 --provenance=false --sbom=false -t"
+    assert_select "p", text: /containerd image store/
+  end
 end

@@ -50,10 +50,10 @@ class V2::ManifestsController < V2::BaseController
       raise Registry::Unsupported,
         "Unsupported manifest media type: #{request.content_type}. " \
         "This registry supports single-platform V2 Schema 2 (Docker or OCI) manifests only. " \
-        "Use: docker build --platform linux/amd64 -t <image> . " \
-        "If docker buildx pushes straight to the registry (--push) with a builder that " \
-        "attaches attestations to the image, such as the docker-container driver, also pass " \
-        "--provenance=false --sbom=false: attestations make even a single-platform image an image index."
+        "Use: docker build --platform linux/amd64 --provenance=false --sbom=false -t <image> . " \
+        "Attestations make even a single-platform image an image index. Plain docker build adds " \
+        "them on Docker with the containerd image store, and docker buildx build --push adds them " \
+        "with a builder such as the docker-container driver; pass --provenance=false --sbom=false to both."
     end
 
     payload = read_manifest_body!

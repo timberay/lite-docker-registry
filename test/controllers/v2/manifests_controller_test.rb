@@ -113,13 +113,16 @@ class V2::ManifestsControllerTest < ActionDispatch::IntegrationTest
 
   # OPS-03: BuildKit attaches provenance by default, so even a single-platform
   # build pushes an image index; the 415 must name the flags that turn it off.
+  # Plain docker build does this too on the containerd image store.
   test "PUT /v2/:name/manifests/:reference 415 message names the provenance flags" do
     put "/v2/#{@repo_name}/manifests/v1",
         params: "{}",
         headers: { "CONTENT_TYPE" => "application/vnd.oci.image.index.v1+json" }.merge(basic_auth_for)
 
     assert_response 415
-    assert_includes JSON.parse(response.body)["errors"][0]["message"], "--provenance=false --sbom=false"
+    message = JSON.parse(response.body)["errors"][0]["message"]
+    assert_includes message, "docker build --platform linux/amd64 --provenance=false --sbom=false -t <image> ."
+    assert_includes message, "containerd image store"
   end
 
   test "GET /v2/:name/manifests/:reference returns manifest by tag" do
