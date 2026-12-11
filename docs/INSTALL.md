@@ -79,8 +79,12 @@ The installer can't do these for you, and **order matters**:
    ```
 
 > **Single-platform only.** Build images with `--platform linux/amd64` (or your
-> target arch). Multi-arch manifest lists / OCI image indexes are rejected with
-> `415` by design.
+> target arch) and `--provenance=false --sbom=false`. Multi-arch manifest lists /
+> OCI image indexes are rejected with `415` by design, and build attestations turn
+> even a single-platform image into an image index: plain `docker build` attaches
+> them on Docker with the containerd image store (the default for new Docker
+> Engine 29 installs), as does `docker buildx build --push` with a builder such as
+> the docker-container driver.
 
 ## Operations
 
