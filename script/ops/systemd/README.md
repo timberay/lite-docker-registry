@@ -57,11 +57,14 @@ and `journalctl -u <unit>` still show the failure.
    ```
 
 3. Webhook URL file and settings file, root-only. Each is created empty only
-   when it does not exist yet, so a reinstall keeps the values already there:
+   when it does not exist yet, so a reinstall keeps the values already there;
+   owner and mode are then set on both either way, without touching the content:
 
    ```sh
    for f in /etc/lite-docker-registry/webhook-url /etc/lite-docker-registry/ops.env; do
      [ -e "$f" ] || install -m 0600 -o root -g root /dev/null "$f"
+     chown root:root "$f"
+     chmod 0600 "$f"
    done
    ```
 
