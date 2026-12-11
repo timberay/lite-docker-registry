@@ -5,8 +5,9 @@
 # the named volume, no .env), a local restic REST server in --append-only mode
 # (container ldr-backup-test-<random>-rest), and the local fake webhook receiver.
 # Needs docker (Compose 2.24 or later), restic, sqlite3, python3, curl and flock.
-# Removes only the containers, networks, volumes, built image and temporary files
-# this run made.
+# Uses backup.sh's default lock /run/lock/lite-docker-registry-backup.lock, so do
+# not run it next to a real backup. Removes only the containers, networks,
+# volumes, built image, lock file and temporary files this run made.
 # Usage: script/ops/backup_test.sh   (exit 0 = all checks passed)
 set -euo pipefail
 
@@ -18,7 +19,10 @@ project=ldr-backup-test-$run_id
 rest_name=$project-rest
 rest_image=restic/rest-server:0.14.0
 work=$(mktemp -d)
-receiver_pid="" rest_id="" compose_started="" lock_file=""
+receiver_pid="" rest_id="" compose_started="" other_id="" made_lock=""
+# backup.sh's default lock; the test uses it so that it checks the default.
+default_lock=/run/lock/lite-docker-registry-backup.lock
+if [ ! -e "$default_lock" ]; then made_lock=1; fi
 
 compose() {
   REGISTRY_HOST=localhost docker compose -p "$project" \
@@ -30,13 +34,16 @@ cleanup() {
     kill "$receiver_pid" 2>/dev/null || true
     wait "$receiver_pid" 2>/dev/null || true
   fi
+  if [ -n "$other_id" ]; then
+    docker rm -f "$other_id" >/dev/null 2>&1 || true
+  fi
   if [ -n "$compose_started" ]; then
     compose down -v --rmi local --remove-orphans >/dev/null 2>&1 || true
   fi
   if [ -n "$rest_id" ]; then
     docker rm -f "$rest_id" >/dev/null 2>&1 || true
   fi
-  if [ -n "$lock_file" ]; then rm -f "$lock_file"; fi
+  if [ -n "$made_lock" ]; then rm -f "$default_lock"; fi
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -91,10 +98,10 @@ EOF
 compose_started=1
 compose up -d --build --wait app >/dev/null 2>&1
 container=$(compose ps -q app)
-container_name=$(docker inspect -f '{{.Name}}' "$container")
-container_name=${container_name#/}
-# backup.sh's default lock for this container (removed at the end).
-lock_file=/run/lock/lite-docker-registry-backup-$container_name.lock
+# A second container on the same storage, as during a deploy's container swap.
+other_name=$project-other
+other_id=$(docker run -d --name "$other_name" --entrypoint sleep \
+  -v "$work/storage:/rails/storage" "$(docker inspect -f '{{.Image}}' "$container")" infinity)
 
 export BACKUP_EXCEPTIONS_FILE="$work/malformed-refs"
 mkdir -p "$work/backup-state"
@@ -293,8 +300,8 @@ fi
 
 # 7. A second run while one is in progress fails with an alert and leaves the
 # running one's staging folder alone; the running one still succeeds. A third
-# run that names the container instead of its ID and records its success time
-# elsewhere is blocked the same way.
+# run given the other container on the same storage, recording its success
+# time elsewhere, is blocked the same way.
 mkdir -p "$work/shim-slow"
 cat >"$work/shim-slow/restic" <<EOF
 #!/usr/bin/env bash
@@ -321,7 +328,7 @@ second_count=$(received)
 rm -rf "$NOTIFY_STATE_DIR"
 third_status=0
 BACKUP_LAST_SUCCESS_FILE="$work/other-state/backup-last-success" \
-  "$backup" "$container_name" >"$work/out.third" 2>&1 || third_status=$?
+  "$backup" "$other_name" >"$work/out.third" 2>&1 || third_status=$?
 third_alert=$(tail -n 1 "$work/received")
 third_count=$(received)
 staging_kept=no
@@ -338,9 +345,9 @@ fi
 if [ "$third_status" -eq 1 ] && grep -q "another backup run is still in progress" "$work/out.third" &&
   [ "$third_count" -eq $((before_count + 2)) ] && [[ "$third_alert" == *"[backup] CRITICAL:"* ]] &&
   [ ! -e "$work/other-state/backup-last-success" ]; then
-  pass "concurrent run by name with another success time path fails with one CRITICAL alert"
+  pass "concurrent run on another container of the same storage fails with one CRITICAL alert"
 else
-  fail "concurrent run by name with another success time path fails with one CRITICAL alert (exit $third_status, alert: $third_alert)"
+  fail "concurrent run on another container of the same storage fails with one CRITICAL alert (exit $third_status, alert: $third_alert)"
   sed 's/^/       /' "$work/out.third"
 fi
 if [ "$staging_kept" = yes ]; then

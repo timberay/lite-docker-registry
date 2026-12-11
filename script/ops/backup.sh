@@ -31,12 +31,14 @@
 # successful run finished, e.g. "1765411200". It is replaced atomically and
 # only after a successful run.
 #
-# Only one run per container at a time: a run holds an exclusive lock (flock)
-# on $BACKUP_LOCK_FILE for its whole length. The default path carries the
-# container's name, so runs against the same container (and so the same staging
-# folder) block each other whatever their other settings. A run that finds the
-# lock taken does not touch the staging folder; it fails and alerts instead of
-# skipping, because an overlapping run means the previous one is stuck or slow.
+# Assumes one registry (one storage volume) per host. Only one run at a time:
+# a run holds an exclusive lock (flock) on $BACKUP_LOCK_FILE for its whole
+# length, whichever container it is given, so runs against old and new
+# containers of a deploy that share the volume (and so the staging folder) block
+# each other. Every run on the host must use the same lock path. A run that
+# finds the lock taken does not touch the staging folder; it fails and alerts
+# instead of skipping, because an overlapping run means the previous one is
+# stuck or slow.
 #
 # Exceptions file (plan Q7: malformed references recorded in stage 1, allowed
 # only until the SEC-01 clean-up): one JSON object per line,
@@ -50,7 +52,7 @@
 #                         keep them in a root-only file)
 #   BACKUP_EXCEPTIONS_FILE    default /etc/lite-docker-registry/backup-malformed-refs
 #   BACKUP_LAST_SUCCESS_FILE  default /var/lib/lite-docker-registry/backup-last-success
-#   BACKUP_LOCK_FILE          default /run/lock/lite-docker-registry-backup-<container name>.lock
+#   BACKUP_LOCK_FILE          default /run/lock/lite-docker-registry-backup.lock
 #   NOTIFY_WEBHOOK_FILE, NOTIFY_STATE_DIR  passed to notify.sh
 #
 # Runs as root on the host (it reads the storage volume). Exit status: 0 backup
@@ -78,10 +80,8 @@ fail() {
 }
 
 # Take the lock before anything that touches the staging folder, so a run that
-# cannot get it leaves the running one alone. The name comes from docker, so a
-# container given by ID or by name gets the same lock.
-name=$(docker inspect -f '{{.Name}}' "$container") || fail "container $container not found"
-lock_file=${BACKUP_LOCK_FILE:-/run/lock/lite-docker-registry-backup-${name#/}.lock}
+# cannot get it leaves the running one alone.
+lock_file=${BACKUP_LOCK_FILE:-/run/lock/lite-docker-registry-backup.lock}
 mkdir -p "$(dirname "$lock_file")" || fail "creating the folder of $lock_file failed"
 exec 9>>"$lock_file" || fail "opening $lock_file failed"
 flock -n 9 || fail "another backup run is still in progress"
