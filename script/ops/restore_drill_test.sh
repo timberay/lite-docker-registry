@@ -1,0 +1,258 @@
+#!/usr/bin/env bash
+# Rehearsal of the restore drill (OPS-05 L7) on local resources only: a source
+# app from docker-compose.yml (Compose project ldr-drill-test-<random>, storage
+# on a temporary bind mount, Solid Queue on as in production, published on
+# 127.0.0.1), two tiny images pushed to it with a PAT, a backup by backup.sh
+# into a local restic REST server in --append-only mode, and the local fake
+# webhook receiver. script/ops/restore_drill.sh then restores that backup into
+# its own throwaway Compose project and must pass every check.
+#
+# The repository's credentials.yml.enc cannot be decrypted without production's
+# master key, so the app image gets a test credentials file encrypted with a
+# random key (fake Google OAuth values), used by both the source and the drill.
+#
+# Also checked: an env file that sets SOLID_QUEUE_IN_PUMA stops the drill before
+# boot, and a blob whose content no longer matches its name (which backup.sh's
+# name check lets through) fails the drill. After every drill run no container,
+# volume or network of a drill project is left.
+# Needs docker (Compose 2.24 or later), restic, sqlite3, python3, curl and flock.
+# Removes only the containers, networks, volumes, images and temporary files
+# this run made.
+# Usage: script/ops/restore_drill_test.sh   (exit 0 = all checks passed)
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../.." && pwd)
+drill="$here/restore_drill.sh"
+run_id=$(python3 -I -c 'import secrets; print(secrets.token_hex(4))')
+project=ldr-drill-test-$run_id
+base_image=$project-base
+app_image=$project-app
+rest_image=restic/rest-server:0.14.0
+work=$(mktemp -d)
+receiver_pid="" rest_id="" compose_started="" images=()
+
+free_port() { python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
+source_port=$(free_port)
+drill_port=$(free_port)
+source_registry=127.0.0.1:$source_port
+
+compose() {
+  REGISTRY_HOST=localhost docker compose -p "$project" -f "$root/docker-compose.yml" -f "$work/compose.override.yml" "$@"
+}
+
+cleanup() {
+  if [ -n "$receiver_pid" ]; then
+    kill "$receiver_pid" 2>/dev/null || true
+    wait "$receiver_pid" 2>/dev/null || true
+  fi
+  if [ -n "$compose_started" ]; then
+    compose down -v --remove-orphans >/dev/null 2>&1 || true
+  fi
+  if [ -n "$rest_id" ]; then
+    docker rm -f "$rest_id" >/dev/null 2>&1 || true
+  fi
+  for image in "${images[@]}"; do docker rmi "$image" >/dev/null 2>&1 || true; done
+  rm -rf "$work"
+}
+trap cleanup EXIT
+
+failures=0
+pass() { printf 'ok   - %s\n' "$1"; }
+fail() {
+  printf 'FAIL - %s\n' "$1"
+  failures=$((failures + 1))
+}
+
+# --- Fake webhook receiver (L1), for backup.sh's notices ---
+python3 "$here/fake_webhook_receiver.py" "$work/port" "$work/received" &
+receiver_pid=$!
+for _ in $(seq 50); do
+  [ -s "$work/port" ] && break
+  sleep 0.1
+done
+export NOTIFY_WEBHOOK_FILE="$work/webhook-url"
+export NOTIFY_STATE_DIR="$work/notify-state"
+printf 'http://127.0.0.1:%s/hook\n' "$(cat "$work/port")" >"$NOTIFY_WEBHOOK_FILE"
+
+# --- Local restic REST server, append-only, and the repository ---
+mkdir -p "$work/rest-data"
+rest_id=$(docker run -d --name "$project-rest" --user "$(id -u):$(id -g)" \
+  -e DISABLE_AUTHENTICATION=1 -e OPTIONS=--append-only \
+  -v "$work/rest-data:/data" -p 127.0.0.1::8000 "$rest_image")
+rest_port=$(docker port "$rest_id" 8000/tcp | head -n 1 | sed 's/.*://')
+python3 -I -c 'import secrets; print(secrets.token_hex(32))' >"$work/restic-password"
+export RESTIC_REPOSITORY="rest:http://127.0.0.1:$rest_port/"
+export RESTIC_PASSWORD_FILE="$work/restic-password"
+export RESTIC_CACHE_DIR="$work/restic-cache"
+for _ in $(seq 50); do
+  restic init -q >/dev/null 2>&1 && break
+  sleep 0.2
+done
+restic cat config >/dev/null
+
+# --- App image with a test credentials file ---
+images+=("$base_image")
+docker build -q -t "$base_image" "$root" >/dev/null
+mkdir -p "$work/gen" "$work/image"
+docker run --rm --user "$(id -u):$(id -g)" -v "$work/gen:/out" "$base_image" \
+  ruby -rbundler/setup -e '
+    require "active_support"
+    require "active_support/encrypted_configuration"
+    require "securerandom"
+    File.write("/out/master.key", ActiveSupport::EncryptedConfiguration.generate_key)
+    ActiveSupport::EncryptedConfiguration.new(
+      config_path: "/out/credentials.yml.enc", key_path: "/out/master.key",
+      env_key: "UNUSED_MASTER_KEY", raise_if_missing_key: true
+    ).write(<<~YAML)
+      secret_key_base: #{SecureRandom.hex(64)}
+      google_oauth:
+        client_id: drill-test-client-id
+        client_secret: drill-test-client-secret
+    YAML
+  '
+cp "$work/gen/credentials.yml.enc" "$work/image/"
+printf 'FROM %s\nCOPY --chmod=644 credentials.yml.enc /rails/config/credentials.yml.enc\n' \
+  "$base_image" >"$work/image/Dockerfile"
+images+=("$app_image")
+docker build -q -t "$app_image" "$work/image" >/dev/null
+master_key=$(cat "$work/gen/master.key")
+
+# --- Source app from docker-compose.yml (Solid Queue on, as in production) ---
+mkdir -p "$work/storage"
+cat >"$work/compose.override.yml" <<EOF
+services:
+  app:
+    build: !reset null
+    image: $app_image
+    env_file: !reset []
+    environment:
+      RAILS_MASTER_KEY: $master_key
+      REGISTRY_HOST: $source_registry
+    volumes: !override
+      - $work/storage:/rails/storage
+    ports:
+      - "$source_registry:80"
+EOF
+compose_started=1
+compose up -d --wait app >/dev/null 2>&1
+container=$(compose ps -q app)
+
+# A user with a PAT, which pushes two tiny images to two repositories.
+pat_token=$(docker exec "$container" bin/rails runner '
+  user = User.create!(email: "drill-test@example.com")
+  identity = Identity.create!(user: user, provider: "google_oauth2", uid: "drill-test", email: user.email)
+  user.update!(primary_identity: identity)
+  raw = PersonalAccessToken.generate_raw
+  PersonalAccessToken.create!(identity: identity, name: "drill-test",
+    token_digest: Digest::SHA256.hexdigest(raw), prefix: PersonalAccessToken.prefix_for(raw))
+  print raw
+' | tail -n 1)
+printf 'drill-test@example.com %s\n' "$pat_token" >"$work/pat"
+export DOCKER_CONFIG="$work/docker-source"
+mkdir -p "$DOCKER_CONFIG"
+printf '%s' "$pat_token" | docker login "$source_registry" -u drill-test@example.com --password-stdin >/dev/null 2>&1
+for name in oldest newest; do
+  mkdir -p "$work/img-$name"
+  python3 -I -c 'import secrets; print(secrets.token_hex(64))' >"$work/img-$name/payload"
+  printf 'FROM scratch\nCOPY payload /payload\n' >"$work/img-$name/Dockerfile"
+  images+=("$source_registry/drill/$name:v1")
+  docker build -q -t "$source_registry/drill/$name:v1" "$work/img-$name" >/dev/null
+  docker push -q "$source_registry/drill/$name:v1" >/dev/null
+  sleep 1
+done
+unset DOCKER_CONFIG
+# Remove the local copies so the drill's pulls must download every blob.
+docker rmi "$source_registry/drill/oldest:v1" "$source_registry/drill/newest:v1" >/dev/null
+
+# --- Backup with backup.sh ---
+export BACKUP_EXCEPTIONS_FILE="$work/malformed-refs"
+export BACKUP_LAST_SUCCESS_FILE="$work/backup-state/backup-last-success"
+export BACKUP_LOCK_FILE="$work/backup.lock"
+if "$here/backup.sh" "$container" >"$work/backup.out" 2>&1; then
+  pass "backup.sh backs up the source registry"
+else
+  fail "backup.sh backs up the source registry"
+  sed 's/^/       /' "$work/backup.out"
+fi
+
+drill_left() {
+  {
+    docker ps -a --format '{{.Label "com.docker.compose.project"}}'
+    docker volume ls --format '{{.Label "com.docker.compose.project"}}'
+    docker network ls --format '{{.Label "com.docker.compose.project"}}'
+  } | grep -c '^ldr-restore-drill-' || true
+}
+pulled_left() { docker images --format '{{.Repository}}' | grep -c "^127.0.0.1:$drill_port/" || true; }
+left_before=$(drill_left)
+
+# run_drill <description> <expected exit: 0|1> <env file>
+run_drill() {
+  local desc=$1 want=$2 env_file=$3 status=0
+  "$drill" "$app_image" "$env_file" "$drill_port" "$work/pat" >"$work/drill.out" 2>&1 || status=$?
+  if [ "$status" -eq "$want" ]; then
+    pass "$desc (exit $status)"
+  else
+    fail "$desc (exit $status, want $want)"
+    sed 's/^/       /' "$work/drill.out"
+  fi
+  if [ "$(drill_left)" = "$left_before" ] && [ "$(pulled_left)" = 0 ]; then
+    pass "$desc: no drill container, volume, network or pulled image left"
+  else
+    fail "$desc: no drill container, volume, network or pulled image left"
+  fi
+}
+
+# 1. Solid Queue set in the env file: stopped before boot.
+printf 'RAILS_MASTER_KEY=%s\nSOLID_QUEUE_IN_PUMA=false\n' "$master_key" >"$work/drill-queue.env"
+run_drill "env file setting SOLID_QUEUE_IN_PUMA stops the drill" 1 "$work/drill-queue.env"
+if grep -q 'FAIL count=1' "$work/drill.out" && ! grep -q 'restic restore:' "$work/drill.out"; then
+  pass "it stops at the config check, before restoring or booting"
+else
+  fail "it stops at the config check, before restoring or booting"
+fi
+
+# 2. The drill on the backup: every check passes.
+printf 'RAILS_MASTER_KEY=%s\n' "$master_key" >"$work/drill.env"
+run_drill "restore drill on the backup passes" 0 "$work/drill.env"
+for check in "compose config holds no SOLID_QUEUE_IN_PUMA" "restic restore" "app up" \
+  "queue off: printenv" "DB integrity" "referenced blobs" "blob content" "credentials" "token" \
+  "pull: 127.0.0.1:$drill_port" "list: /v2/_catalog" "list: web UI" "queue off: no solid_queue_processes"; do
+  if grep -q "^ok   - $check" "$work/drill.out"; then
+    pass "drill check passed: $check"
+  else
+    fail "drill check passed: $check"
+  fi
+done
+if [ "$(grep -c '^ok   - pull: ' "$work/drill.out")" -eq 3 ] &&
+  grep -q "^ok   - pull: 127.0.0.1:$drill_port/drill/newest:v1$" "$work/drill.out" &&
+  grep -q "^ok   - pull: 127.0.0.1:$drill_port/drill/oldest:v1$" "$work/drill.out" &&
+  grep -q "^ok   - pull: 127.0.0.1:$drill_port/drill/newest@sha256:" "$work/drill.out"; then
+  pass "drill pulls the newest and oldest tag and the newest by digest"
+else
+  fail "drill pulls the newest and oldest tag and the newest by digest"
+fi
+sed 's/^/       | /' "$work/drill.out"
+
+# 3. A blob whose content no longer matches its name: backup.sh checks names
+# only and succeeds; the drill's content check must fail.
+blob=$(find "$work/storage/registry/blobs" -type f -size +100c | head -n 1)
+printf 'corrupted' >>"$blob"
+if "$here/backup.sh" "$container" >"$work/backup.out" 2>&1; then
+  pass "backup.sh backs up the registry with a corrupted blob (name check only)"
+else
+  fail "backup.sh backs up the registry with a corrupted blob (name check only)"
+  sed 's/^/       /' "$work/backup.out"
+fi
+run_drill "restore drill with a corrupted blob fails" 1 "$work/drill.env"
+if grep -q '^FAIL - blob content: 1 of ' "$work/drill.out"; then
+  pass "the corrupted blob is reported by the content check"
+else
+  fail "the corrupted blob is reported by the content check"
+fi
+
+if [ "$failures" -ne 0 ]; then
+  printf '%d check(s) failed\n' "$failures"
+  exit 1
+fi
+printf 'all checks passed\n'
