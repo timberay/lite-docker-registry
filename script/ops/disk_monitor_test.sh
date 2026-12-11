@@ -218,15 +218,18 @@ expect "missing storage directory exits 2" "[" "$total" 2
 
 # A failed or non-numeric measurement sends no state for that check and exits 3.
 real_stat=$(command -v stat)
-mkdir -p "$work/df-fails" "$work/df-junk" "$work/stat-fails"
+mkdir -p "$work/df-fails" "$work/df-junk" "$work/df-header" "$work/df-empty" "$work/stat-fails"
 printf '#!/bin/sh\nexit 1\n' >"$work/df-fails/df"
 printf '#!/bin/sh\necho header\necho fs - - - -%% /\n' >"$work/df-junk/df"
+printf '#!/bin/sh\necho header\n' >"$work/df-header/df"
+printf '#!/bin/sh\nexit 0\n' >"$work/df-empty/df"
 printf '#!/bin/sh\ncase "$*" in *%%s*) exit 1 ;; esac\nexec %s "$@"\n' "$real_stat" >"$work/stat-fails/stat"
-chmod +x "$work/df-fails/df" "$work/df-junk/df" "$work/stat-fails/stat"
+chmod +x "$work/df-fails/df" "$work/df-junk/df" "$work/df-header/df" "$work/df-empty/df" "$work/stat-fails/stat"
 run_monitor DISK_WARN_PCT="$pct" DISK_CRIT_PCT="$pct"
 crit=$(count "[disk-volume] CRITICAL")
 oks=$(count "[disk-volume] OK")
-for fake in df-fails df-junk stat-fails; do
+# Exit 3 comes only after every later check ran.
+for fake in df-fails df-junk df-header df-empty stat-fails; do
   [ "$fake" != stat-fails ] || truncate -s 1 "$STORAGE_DIR/production.sqlite3"
   run_monitor PATH="$work/$fake:$PATH" DISK_WARN_PCT=$((pct + 1)) DISK_CRIT_PCT=$((pct + 2))
   expect "$fake: no ok sent for the unmeasured volume" "[disk-volume] OK" "$oks" 3

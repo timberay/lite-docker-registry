@@ -105,8 +105,9 @@ notify() {
 # disk_check <check> <dir> <need bytes>
 disk_check() {
   local check=$1 dir=$2 need=$3 out pct="" avail="" state=ok
+  # No data row (empty or header-only output) leaves pct and avail empty.
   if out=$(df -P -B1 -- "$dir"); then
-    read -r pct avail < <(awk 'NR == 2 { sub("%", "", $5); print $5, $4 }' <<<"$out")
+    read -r pct avail < <(awk 'NR == 2 { sub("%", "", $5); print $5, $4 }' <<<"$out") || true
   fi
   if ! is_int "$pct" || ! is_int "$avail"; then
     measure_error "cannot measure $check ($dir); nothing sent"
@@ -171,8 +172,9 @@ if [ "${#db_sizes[@]}" -eq "${#db_names[@]}" ]; then
     done
     printf '%s\n' "$record" >>"$db_size_log"
   fi
+  prev="" latest=""
   read -r prev latest < <(tail -n 2 "$db_size_log" |
-    awk '{ v = ($2 ~ /^production=[0-9]+$/) ? substr($2, 12) : "x"; printf "%s ", v } END { print "" }')
+    awk '{ v = ($2 ~ /^production=[0-9]+$/) ? substr($2, 12) : "x"; printf "%s ", v } END { print "" }') || true
   if is_int "${latest:-}" && is_int "$prev" && [ "$prev" -gt 0 ] && [ "$latest" -ge $((prev * 2)) ]; then
     notify db-growth warning "main DB grew from $prev to $latest bytes since the previous date"
   else
