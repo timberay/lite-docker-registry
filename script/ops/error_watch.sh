@@ -33,7 +33,10 @@
 # arrives even while app-errors stays warning. If that send fails, the new ID
 # is not recorded and the next run sends it again. Every replacement sends
 # its warning, even one found by the run right after an earlier replacement
-# warning: the run first clears notify.sh's last app-container state. The next
+# warning: the run first clears notify.sh's last app-container state, unless
+# the warning for this same container ID was already sent (app-container.notified),
+# so a replacement whose log read or app-errors send keeps failing is warned
+# about once, not on every run. The next
 # run without a replacement returns app-container to ok, so a deploy that
 # replaces the container sends two app-container alerts (warning, then ok).
 #
@@ -47,7 +50,8 @@
 #   from the subscriber's own line, so it is counted as an app error.
 #
 # Environment:
-#   ERROR_WATCH_STATE_DIR  log window record (default /var/lib/lite-docker-registry/error-watch)
+#   ERROR_WATCH_STATE_DIR  log window record and the container ID last warned
+#     about as a replacement (default /var/lib/lite-docker-registry/error-watch)
 #   NOTIFY_WEBHOOK_FILE, NOTIFY_STATE_DIR  passed on to notify.sh; a
 #     replacement run removes app-container.state from NOTIFY_STATE_DIR
 #     (default /var/lib/lite-docker-registry/notify)
@@ -81,6 +85,7 @@ ns_to_docker() { printf '%s.%s' "${1:0:${#1}-9}" "${1: -9}"; }
 umask 077
 mkdir -p "$state_dir"
 window_file="$state_dir/app-errors.window"
+notified_file="$state_dir/app-container.notified"
 until_ns=$(date +%s%N)
 
 # --- app-errors: app_error lines in the log window ---------------------------
@@ -108,9 +113,20 @@ if container_id=$(docker inspect --type container --format '{{.Id}}' "$container
   container_sent=0
   if [ -n "$last_id" ] && [ "$last_id" != "$container_id" ]; then
     # Forget the last app-container state so notify.sh sends this warning
-    # even right after an earlier replacement warning.
-    rm -f "${NOTIFY_STATE_DIR:-/var/lib/lite-docker-registry/notify}/app-container.state"
+    # even right after an earlier replacement warning, unless this container
+    # was already warned about.
+    notified=""
+    if [ -r "$notified_file" ]; then
+      read -r notified <"$notified_file" || true
+    fi
+    if [ "$notified" != "$container_id" ]; then
+      rm -f "${NOTIFY_STATE_DIR:-/var/lib/lite-docker-registry/notify}/app-container.state"
+    fi
     notify app-container warning "container replaced (now ${container_id:0:12}), so the previous container's log after $(date -u -d "@${last_ns:0:${#last_ns}-9}" +%FT%TZ) may not have been collected" || container_sent=$?
+    if [ "$container_sent" -eq 0 ]; then
+      printf '%s\n' "$container_id" >"$notified_file.tmp"
+      mv "$notified_file.tmp" "$notified_file"
+    fi
   else
     [ -n "$last_id" ] && since_args=(--since "$(ns_to_docker "$last_ns")")
     notify app-container ok "watching container ${container_id:0:12}" || container_sent=$?

@@ -105,13 +105,14 @@ wait_for() {
   exit 1
 }
 
-# start_container: run the production image under $container and wait for /up.
+# start_container [docker run options...]: run the production image under
+# $container and wait for /up.
 # Production settings without TLS, the recurring schedule (so no scheduled GC
 # run races the GC age checks) or a master key.
 start_container() {
   local id
   id=$(SECRET_KEY_BASE=$(python3 -c 'import secrets; print(secrets.token_hex(64))') \
-    docker run -d --name "$container" -p 127.0.0.1::80 -e SECRET_KEY_BASE \
+    docker run -d "$@" --name "$container" -p 127.0.0.1::80 -e SECRET_KEY_BASE \
     -e SOLID_QUEUE_IN_PUMA=true -e SOLID_QUEUE_SKIP_RECURRING=true \
     -e RAILS_FORCE_SSL=false -e RAILS_ASSUME_SSL=false "$image")
   container_ids+=("$id")
@@ -292,11 +293,11 @@ gap_note() {
     "$(date -u -d "@$(($(cut -d' ' -f2 <<<"$1") / 1000000000))" +%FT%TZ)"
 }
 
-# replace_container: remove the current container and start a new one under
-# the same name, as Compose and Kamal do on a deploy.
+# replace_container [docker run options...]: remove the current container and
+# start a new one under the same name, as Compose and Kamal do on a deploy.
 replace_container() {
   docker rm -f -v "${container_ids[${#container_ids[@]} - 1]}" >/dev/null
-  start_container
+  start_container "$@"
 }
 
 # A replacement is read from the new container's start and sent as an
@@ -334,6 +335,23 @@ expect_text "the second warning names the new container and its own gap" app-con
   "container replaced (now ${container_ids[${#container_ids[@]} - 1]:0:12}), $(gap_note "$window_before")"
 run_watch
 expect_run "the run after the replacements returns to ok" 0 "[app-container] OK"
+
+# A replacement whose log cannot be read (logging driver none) keeps failing
+# after its warning was sent: the warning comes once, not on every run.
+window_before=$(cat "$ERROR_WATCH_STATE_DIR/app-errors.window")
+replace_container --log-driver none
+run_watch
+expect_run "a replacement with an unreadable log sends its warning and exits non-zero" 1 "[app-container] WARNING"
+run_watch
+expect_run "the next failing run does not repeat the warning" 1 ""
+run_watch
+expect_run "nor does the one after it" 1 ""
+replace_container
+run_watch
+expect_run "a further replacement with a readable log is warned about again" 0 "[app-container] WARNING"
+expect_text "that warning names the gap since the last recorded window" app-container "$(gap_note "$window_before")"
+run_watch
+expect_run "the run after it returns app-container to ok" 0 "[app-container] OK"
 
 # A replacement while app-errors is already warning still sends the
 # replacement warning; a failed send of it keeps the old ID, so the next run
