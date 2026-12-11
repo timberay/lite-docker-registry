@@ -56,34 +56,40 @@ and `journalctl -u <unit>` still show the failure.
    install -d -m 0700 -o root -g root /etc/lite-docker-registry /var/lib/lite-docker-registry
    ```
 
-3. Webhook URL file, root-only. Until the S6 approval it holds the fake
-   receiver's address only, never a real messenger webhook:
+3. Webhook URL file and settings file, root-only. Each is created empty only
+   when it does not exist yet, so a reinstall keeps the values already there:
 
    ```sh
-   install -m 0600 -o root -g root /dev/null /etc/lite-docker-registry/webhook-url
-   printf '%s\n' 'http://127.0.0.1:<port>/hook' >/etc/lite-docker-registry/webhook-url
+   for f in /etc/lite-docker-registry/webhook-url /etc/lite-docker-registry/ops.env; do
+     [ -e "$f" ] || install -m 0600 -o root -g root /dev/null "$f"
+   done
    ```
 
-4. Settings file read by all three units, root-only:
+4. Set the values, only on a first install or to change them on purpose (this
+   replaces what the file held):
 
-   ```sh
-   install -m 0600 -o root -g root /dev/null /etc/lite-docker-registry/ops.env
-   ```
+   - `webhook-url`: one line with the URL. Until the S6 approval it holds the
+     fake receiver's address only, never a real messenger webhook:
 
-   with one `NAME=value` per line:
+     ```sh
+     printf '%s\n' 'http://127.0.0.1:<port>/hook' >/etc/lite-docker-registry/webhook-url
+     ```
 
-   - `APP_CONTAINER_FILTER` — a `docker ps --filter` expression; each run uses
-     the newest running container it matches. Compose:
-     `name=^lite-docker-registry-app-1$`. Kamal: `label=service=lite_docker_registry`
-     (Kamal names the container `<service>-<role>-<version>`, new on every
-     deploy, and labels it `service=<service>`; kamal 2.10.1
-     `lib/kamal/configuration/role.rb:120`, `:209`). The Kamal filter is not
-     measured yet; it is checked on the host after S1 confirms the deploy path.
-   - `RESTIC_REPOSITORY`, `RESTIC_PASSWORD_FILE` (for example
-     `/etc/lite-docker-registry/restic-password`, mode 0600 root) — see the
-     header of `backup.sh`.
-   - `DISK_TRANSIENT_GIB`, and `DOCKER_ROOT_TRANSIENT_GIB` or `STORAGE_DIR` when
-     needed — see the header of `disk_monitor.sh`.
+   - `ops.env`, read by all three units: one `NAME=value` per line (edit it
+     with an editor, keeping mode 0600 root):
+
+     - `APP_CONTAINER_FILTER` — a `docker ps --filter` expression; each run uses
+       the newest running container it matches. Compose:
+       `name=^lite-docker-registry-app-1$`. Kamal: `label=service=lite_docker_registry`
+       (Kamal names the container `<service>-<role>-<version>`, new on every
+       deploy, and labels it `service=<service>`; kamal 2.10.1
+       `lib/kamal/configuration/role.rb:120`, `:209`). The Kamal filter is not
+       measured yet; it is checked on the host after S1 confirms the deploy path.
+     - `RESTIC_REPOSITORY`, `RESTIC_PASSWORD_FILE` (for example
+       `/etc/lite-docker-registry/restic-password`, mode 0600 root) — see the
+       header of `backup.sh`.
+     - `DISK_TRANSIENT_GIB`, and `DOCKER_ROOT_TRANSIENT_GIB` or `STORAGE_DIR` when
+       needed — see the header of `disk_monitor.sh`.
 
 5. Units:
 

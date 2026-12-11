@@ -13,6 +13,9 @@
 #    run-status alerts of the two monitors (critical on a non-zero exit, ok
 #    after a clean run).
 # 4. After removal no unit file, drop-in or timer is left.
+# It stops before starting when a user unit of the same name, a drop-in folder
+# for one, or a loaded or active one already exists (checked once by running
+# itself next to a drop-in it made), and it removes only files it created.
 # The app container is stood in by a throwaway container of the image
 # backup_test.sh already uses (pulled if absent, never removed here), named
 # ldr-systemd-test-<random>. Needs bash, systemd with a running user manager,
@@ -33,6 +36,8 @@ work=$(mktemp -d)
 root=$work/root
 receiver_pid="" container_id="" installed=0
 failures=0
+# Files and folders this run created under $user_units, removed in reverse.
+made=()
 
 cleanup() {
   if [ "$installed" -eq 1 ]; then uninstall || true; fi
@@ -41,9 +46,27 @@ cleanup() {
     kill "$receiver_pid" 2>/dev/null || true
     wait "$receiver_pid" 2>/dev/null || true
   fi
+  remove_made
   rm -rf "$work"
 }
 trap cleanup EXIT
+
+# remove_made: remove only what this run created (files, then their folders).
+remove_made() {
+  local i
+  for ((i = ${#made[@]} - 1; i >= 0; i--)); do
+    if [ -d "${made[i]}" ]; then rmdir "${made[i]}" || true; else rm -f "${made[i]}"; fi
+  done
+  made=()
+}
+
+# make_dir <dir>: create it (and its missing parents), recording each one made.
+make_dir() {
+  [ -d "$1" ] && return 0
+  make_dir "$(dirname "$1")"
+  mkdir "$1"
+  made+=("$1")
+}
 
 check() { # check <description> <command...>
   local what=$1
@@ -71,21 +94,51 @@ uninstall() {
   for u in "${units[@]}"; do
     systemctl --user disable --now "$u.timer" >/dev/null 2>&1 || true
     systemctl --user stop "$u.service" >/dev/null 2>&1 || true
-    rm -rf "$user_units/$u.service" "$user_units/$u.timer" "$user_units/$u.timer.d"
   done
+  remove_made
   systemctl --user daemon-reload
   systemctl --user reset-failed 'lite-docker-registry-*' || true
   installed=0
 }
 
+# Refuse to start when any unit of the same name exists for this user: a unit
+# file or drop-in folder (also the lite-docker-registry-.<type>.d prefix one) in
+# any user unit folder (systemd reports drop-ins only for units that have a
+# unit file), or a unit systemd has loaded or that is active.
+mapfile -t unit_paths < <(systemd-analyze --user unit-paths)
 for u in "${units[@]}"; do
-  for f in "$user_units/$u.service" "$user_units/$u.timer"; do
-    if [ -e "$f" ]; then
-      echo "$f already exists; not touching it"
+  for dir in "${unit_paths[@]}"; do
+    for f in "$dir/$u.service" "$dir/$u.timer" "$dir/$u.service.d" "$dir/$u.timer.d" \
+      "$dir/lite-docker-registry-.service.d" "$dir/lite-docker-registry-.timer.d"; do
+      if [ -e "$f" ] || [ -L "$f" ]; then
+        echo "$f already exists; not touching it"
+        exit 1
+      fi
+    done
+  done
+  for unit in "$u.service" "$u.timer"; do
+    state=$(systemctl --user show -P LoadState,ActiveState "$unit" | paste -sd' ')
+    if [ "$state" != "not-found inactive" ]; then
+      echo "user unit $unit already exists ($state); not touching it"
       exit 1
     fi
   done
 done
+
+# Self-check of the refusal above: with an existing drop-in folder a second run
+# must stop before touching anything, and the drop-in must stay as it was.
+make_dir "$user_units/lite-docker-registry-backup.timer.d"
+keep="$user_units/lite-docker-registry-backup.timer.d/keep.conf"
+keep_text='[Timer]
+# not made by the test run under check'
+printf '%s\n' "$keep_text" >"$keep"
+made+=("$keep")
+refusal=$("$0" 2>&1) && refusal_rc=0 || refusal_rc=$?
+refused() { [ "$refusal_rc" -ne 0 ] && grep -q 'timer.d already exists; not touching it' <<<"$refusal"; }
+kept() { [ "$(cat "$keep")" = "$keep_text" ] && [ "$(ls -A "$(dirname "$keep")")" = keep.conf ]; }
+check "a run with an existing drop-in stops before starting (exit $refusal_rc)" refused
+check "the existing drop-in is left as it was" kept
+remove_made
 
 # The scripts at their host paths, for verify and (rewritten) for the run.
 # verify --root also needs systemd's own units and the /bin/sh the units call.
@@ -137,10 +190,13 @@ DB_SIZE_LOG_FILE=$root/var/lib/lite-docker-registry/db-size.log
 ERROR_WATCH_STATE_DIR=$root/var/lib/lite-docker-registry/error-watch
 EOF
 )
-mkdir -p "$user_units"
+make_dir "$user_units"
 installed=1
+# systemctl enable creates this folder when missing; disable leaves it.
+[ -d "$user_units/timers.target.wants" ] || made+=("$user_units/timers.target.wants")
 for u in "${units[@]}"; do
   for ext in service timer; do
+    made+=("$user_units/$u.$ext")
     sed -e "s#/usr/local/lib/lite-docker-registry#$root/usr/local/lib/lite-docker-registry#g" \
       -e "s#/etc/lite-docker-registry#$root/etc/lite-docker-registry#g" \
       -e "s#/var/lib/lite-docker-registry#$root/var/lib/lite-docker-registry#g" \
@@ -165,7 +221,8 @@ done
 
 # Fire each timer once now.
 for u in "${units[@]}"; do
-  mkdir -p "$user_units/$u.timer.d"
+  make_dir "$user_units/$u.timer.d"
+  made+=("$user_units/$u.timer.d/fire-now.conf")
   printf '[Timer]\nOnCalendar=\nOnActiveSec=1s\nAccuracySec=1s\n' \
     >"$user_units/$u.timer.d/fire-now.conf"
 done
