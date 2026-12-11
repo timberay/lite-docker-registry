@@ -39,9 +39,11 @@
 #      and exits 1.
 #   6. [script] The checks of the 4.6 table, one "ok"/"FAIL" line each, then the
 #      time from the start of `restic restore` to the last successful pull (RTO).
-#   7. [script] Removes the drill containers, network, volumes, pulled images and
-#      restored files and checks no container, volume or network of the drill
-#      project is left. [manual] Remove the env and PAT files.
+#   7. [script] Removes the drill containers, network, volumes, the image
+#      references its pulls created (references that existed before are kept)
+#      and the restored files, and checks with list commands that none is left;
+#      a failed removal or listing fails the drill. [manual] Remove the env and
+#      PAT files.
 #   Not checked: Google sign-in (the drill address is not an OAuth redirect URI;
 #   the credential decryption check stands in for it).
 #
@@ -53,9 +55,11 @@
 #                  snapshot's queue DB copy
 #   referenced     plan 4.3 rule on the restored main DB: every layer/config
 #   blobs          digest has a file, no malformed reference outside the
-#                  exceptions file, the blob folder listing reads without error
-#   blob content   every blob file's digest, recomputed with its algorithm,
-#                  equals its name (all files)
+#                  exceptions file, the blob folder listing reads without error;
+#                  no references or no blob files at all is a failure
+#   blob content   every file under registry/blobs sits at a digest path
+#                  (<alg>/<first 2 hex>/<hex>) and its digest, recomputed with
+#                  its algorithm, equals its name (all files)
 #   orphan files   blob files without a blobs row: counted only
 #   credentials    bin/rails runner prints whether the Google OAuth client id
 #                  and secret decrypt (true/false only)
@@ -63,7 +67,8 @@
 #   pull           newest and oldest pushed tag by tag, newest by digest
 #   list           /v2/_catalog and the web UI repository list count equal the
 #                  snapshot main DB's repositories rows (web UI skipped, not
-#                  failed, when anonymous pull is off: it needs a Google sign-in)
+#                  failed, only when the app's anonymous pull setting is off and
+#                  / redirects to /sign_in: it needs a Google sign-in)
 #
 # Run as root (it sets the restored files' owner to uid 1000). Exit status: 0 all
 # checks passed; 1 a check or step failed; 2 usage error. Needs bash, docker
@@ -106,24 +111,38 @@ compose_file=$work/compose.yml
 pulled=()
 compose() { docker compose -p "$project" -f "$compose_file" "$@"; }
 
+# cleanup: returns 1 when a removal or a listing fails or something is left.
 cleanup() {
-  compose down -v --remove-orphans >/dev/null 2>&1 ||
-    echo "restore_drill.sh: docker compose down of $project failed" >&2
-  for ref in "${pulled[@]}"; do docker rmi "$ref" >/dev/null 2>&1 || true; done
-  rm -rf "$work" || echo "restore_drill.sh: could not remove $work" >&2
-  local left
-  left=$(
-    docker ps -aq --filter "label=com.docker.compose.project=$project"
-    docker volume ls -q --filter "label=com.docker.compose.project=$project"
-    docker network ls -q --filter "label=com.docker.compose.project=$project"
-  )
-  if [ -z "$left" ]; then
-    echo "cleanup: no container, volume or network of $project left"
-  else
-    echo "restore_drill.sh: left behind by $project: $left" >&2
+  local problems=() ref kind left
+  compose down -v --remove-orphans >/dev/null 2>&1 || problems+=("docker compose down failed")
+  for ref in "${pulled[@]}"; do
+    if docker image inspect "$ref" >/dev/null 2>&1; then
+      docker rmi "$ref" >/dev/null 2>&1 || problems+=("docker rmi $ref failed")
+    fi
+  done
+  rm -rf "$work" || problems+=("removing $work failed")
+  [ ! -e "$work" ] || problems+=("$work is left")
+  for kind in container volume network; do
+    if [ "$kind" = container ]; then
+      left=$(docker ps -aq --filter "label=com.docker.compose.project=$project") ||
+        { problems+=("listing containers failed"); continue; }
+    else
+      left=$(docker "$kind" ls -q --filter "label=com.docker.compose.project=$project") ||
+        { problems+=("listing ${kind}s failed"); continue; }
+    fi
+    [ -z "$left" ] || problems+=("${kind}s left: $(tr '\n' ' ' <<<"$left")")
+  done
+  for ref in "${pulled[@]}"; do
+    if docker image inspect "$ref" >/dev/null 2>&1; then problems+=("image $ref left"); fi
+  done
+  if [ "${#problems[@]}" -eq 0 ]; then
+    echo "ok   - cleanup: no container, volume, network, pulled image or file of $project left"
+    return 0
   fi
+  printf 'FAIL - cleanup: %s\n' "${problems[@]}"
+  return 1
 }
-trap cleanup EXIT
+trap 'cleanup || exit 1' EXIT
 
 cat >"$compose_file" <<EOF
 services:
@@ -240,15 +259,21 @@ rows = {text(line.strip()) for line in open(rows_path) if line.strip()}
 
 errors = []
 stored = {}
-others = 0
+unrecognized = []
 for dirpath, _, names in os.walk(root, onerror=errors.append):
     for name in names:
         rel = os.path.relpath(os.path.join(dirpath, name), root)
         m = BLOB_PATH.match(rel)
-        if m and m.group(3).startswith(m.group(2)):
+        if (m and m.group(3).startswith(m.group(2))
+                and DIGEST.match(f"{m.group(1)}:{m.group(3)}")):
             stored[f"{m.group(1)}:{m.group(3)}"] = os.path.join(dirpath, name)
         else:
-            others += 1
+            unrecognized.append(rel)
+# An empty list is never "0 missing" (plan 4.3 rule).
+if not refs:
+    errors.append("no references read from the restored main DB")
+if not stored and not unrecognized:
+    errors.append("no files under registry/blobs")
 
 excused = set()
 for n, line in enumerate(open(exceptions_path, encoding="utf-8", errors="surrogateescape"), 1):
@@ -269,7 +294,7 @@ if errors or missing or malformed:
     failed = True
     print(f"FAIL - referenced blobs: {summary}")
     for e in errors:
-        print(f"       listing error: {e}")
+        print(f"       error: {e}")
     for d in missing[:20]:
         print(f"       missing: {d}")
     for repo, manifest, ref in malformed[:20]:
@@ -292,17 +317,19 @@ for digest, path in sorted(stored.items()):
         continue
     if h.hexdigest() != hexdigest.lower():
         bad.append(digest)
-if bad:
+if bad or unrecognized or not stored:
     failed = True
-    print(f"FAIL - blob content: {len(bad)} of {len(stored)} files do not match their digest")
+    print(f"FAIL - blob content: {len(bad)} of {len(stored)} files do not match their digest, "
+          f"{len(unrecognized)} files are not at a digest path")
     for d in bad[:20]:
         print(f"       mismatch: {d}")
+    for rel in sorted(unrecognized)[:20]:
+        print(f"       not a digest path: {rel}")
 else:
     print(f"ok   - blob content: all {len(stored)} files ({size} bytes) match their digest")
 
 orphans = len(set(stored) - rows)
-print(f"info - orphan files (no blobs row, recorded only): {orphans}; "
-      f"other files under registry/blobs: {others}")
+print(f"info - orphan files (no blobs row, recorded only): {orphans}")
 sys.exit(1 if failed else 0)
 PY
   if [ "$blob_status" -ne 0 ]; then failures=$((failures + 1)); fi
@@ -336,8 +363,16 @@ if [ -z "$newest" ] || [ "$newest" = "$oldest" ]; then
 else
   IFS='|' read -r new_repo new_tag new_digest <<<"$newest"
   IFS='|' read -r old_repo old_tag _ <<<"$oldest"
-  for ref in "$registry/$new_repo:$new_tag" "$registry/$old_repo:$old_tag" "$registry/$new_repo@$new_digest"; do
-    pulled+=("$ref")
+  refs=("$registry/$new_repo:$new_tag" "$registry/$old_repo:$old_tag" "$registry/$new_repo@$new_digest")
+  # References that existed before the pulls are kept at cleanup.
+  for ref in "${refs[@]}"; do
+    if docker image inspect "$ref" >/dev/null 2>&1; then
+      printf 'info - pull: %s already existed locally; it is kept at cleanup\n' "$ref"
+    else
+      pulled+=("$ref")
+    fi
+  done
+  for ref in "${refs[@]}"; do
     if docker pull -q "$ref" >"$work/pull.out" 2>&1; then
       pass "pull: $ref"
     else
@@ -367,18 +402,20 @@ if [ "$catalog" = "$want_repos" ]; then
 else
   failed "list: /v2/_catalog has $catalog repositories, snapshot main DB rows $want_repos"
 fi
-web_status=$(curl -sS -o "$work/index.html" -w '%{http_code}' "http://$registry/") || web_status=error
-if [ "$web_status" = 200 ]; then
+web_status=$(curl -sS -o "$work/index.html" -w '%{http_code} %{redirect_url}' "http://$registry/") || web_status=error
+anonymous_pull=$(docker exec "$container" bin/rails runner \
+  'print Rails.configuration.x.registry.anonymous_pull_enabled' 2>/dev/null | tail -n 1) || anonymous_pull=error
+if [ "$web_status" = "200 " ]; then
   web=$(grep -o 'href="/repositories/[^"?#]*"' "$work/index.html" | sort -u | wc -l | tr -d ' ')
   if [ "$web" = "$want_repos" ]; then
     pass "list: web UI shows $web repositories = snapshot main DB rows"
   else
     failed "list: web UI shows $web repositories, snapshot main DB rows $want_repos"
   fi
-elif [ "$web_status" = 302 ]; then
+elif [ "$anonymous_pull" = false ] && [ "$web_status" = "302 http://$registry/sign_in" ]; then
   printf 'skip - list: web UI needs a Google sign-in (anonymous pull off); catalog checked\n'
 else
-  failed "list: web UI answered $web_status"
+  failed "list: web UI answered '$web_status' with anonymous pull $anonymous_pull"
 fi
 
 # Queue off until the end of the checks.
@@ -392,6 +429,8 @@ else
 fi
 
 echo "time (RTO on this host): $((finished - started)) s from the start of restic restore to the last pull"
+trap - EXIT
+cleanup || failures=$((failures + 1))
 if [ "$failures" -ne 0 ]; then
   printf '%d check(s) failed\n' "$failures"
   exit 1

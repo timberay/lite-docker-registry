@@ -12,9 +12,12 @@
 # random key (fake Google OAuth values), used by both the source and the drill.
 #
 # Also checked: an env file that sets SOLID_QUEUE_IN_PUMA stops the drill before
-# boot, and a blob whose content no longer matches its name (which backup.sh's
-# name check lets through) fails the drill. After every drill run no container,
-# volume or network of a drill project is left.
+# boot; a blob whose content no longer matches its name (which backup.sh's name
+# check lets through) fails the drill; snapshots made from a tampered copy of the
+# first backup fail it when they hold no references and no blob files, or a
+# file that is not at a digest path; an image reference that existed before the
+# drill is kept; with anonymous pull off the web list is skipped. After every
+# drill run no container, volume or network of a drill project is left.
 # Needs docker (Compose 2.24 or later), restic, sqlite3, python3, curl and flock.
 # Removes only the containers, networks, volumes, images and temporary files
 # this run made.
@@ -175,6 +178,7 @@ else
   fail "backup.sh backs up the source registry"
   sed 's/^/       /' "$work/backup.out"
 fi
+good_snapshot=$(restic snapshots --json latest | python3 -I -c 'import json, sys; print(json.load(sys.stdin)[-1]["id"])')
 
 drill_left() {
   {
@@ -186,9 +190,9 @@ drill_left() {
 pulled_left() { docker images --format '{{.Repository}}' | grep -c "^127.0.0.1:$drill_port/" || true; }
 left_before=$(drill_left)
 
-# run_drill <description> <expected exit: 0|1> <env file>
+# run_drill <description> <expected exit: 0|1> <env file> [references kept]
 run_drill() {
-  local desc=$1 want=$2 env_file=$3 status=0
+  local desc=$1 want=$2 env_file=$3 kept=${4:-0} status=0
   "$drill" "$app_image" "$env_file" "$drill_port" "$work/pat" >"$work/drill.out" 2>&1 || status=$?
   if [ "$status" -eq "$want" ]; then
     pass "$desc (exit $status)"
@@ -196,7 +200,7 @@ run_drill() {
     fail "$desc (exit $status, want $want)"
     sed 's/^/       /' "$work/drill.out"
   fi
-  if [ "$(drill_left)" = "$left_before" ] && [ "$(pulled_left)" = 0 ]; then
+  if [ "$(drill_left)" = "$left_before" ] && [ "$(pulled_left)" = "$kept" ]; then
     pass "$desc: no drill container, volume, network or pulled image left"
   else
     fail "$desc: no drill container, volume, network or pulled image left"
@@ -217,7 +221,8 @@ printf 'RAILS_MASTER_KEY=%s\n' "$master_key" >"$work/drill.env"
 run_drill "restore drill on the backup passes" 0 "$work/drill.env"
 for check in "compose config holds no SOLID_QUEUE_IN_PUMA" "restic restore" "app up" \
   "queue off: printenv" "DB integrity" "referenced blobs" "blob content" "credentials" "token" \
-  "pull: 127.0.0.1:$drill_port" "list: /v2/_catalog" "list: web UI" "queue off: no solid_queue_processes"; do
+  "pull: 127.0.0.1:$drill_port" "list: /v2/_catalog" "list: web UI" "queue off: no solid_queue_processes" \
+  "cleanup"; do
   if grep -q "^ok   - $check" "$work/drill.out"; then
     pass "drill check passed: $check"
   else
@@ -227,10 +232,11 @@ done
 if [ "$(grep -c '^ok   - pull: ' "$work/drill.out")" -eq 3 ] &&
   grep -q "^ok   - pull: 127.0.0.1:$drill_port/drill/newest:v1$" "$work/drill.out" &&
   grep -q "^ok   - pull: 127.0.0.1:$drill_port/drill/oldest:v1$" "$work/drill.out" &&
-  grep -q "^ok   - pull: 127.0.0.1:$drill_port/drill/newest@sha256:" "$work/drill.out"; then
-  pass "drill pulls the newest and oldest tag and the newest by digest"
+  grep -q "^ok   - pull: 127.0.0.1:$drill_port/drill/newest@sha256:" "$work/drill.out" &&
+  ! grep -q 'already existed locally' "$work/drill.out"; then
+  pass "drill pulls the newest and oldest tag and the newest by digest, none kept as existing"
 else
-  fail "drill pulls the newest and oldest tag and the newest by digest"
+  fail "drill pulls the newest and oldest tag and the newest by digest, none kept as existing"
 fi
 sed 's/^/       | /' "$work/drill.out"
 
@@ -249,6 +255,69 @@ if grep -q '^FAIL - blob content: 1 of ' "$work/drill.out"; then
   pass "the corrupted blob is reported by the content check"
 else
   fail "the corrupted blob is reported by the content check"
+fi
+
+# backup_tampered <name> <function>: restores the first backup into a folder,
+# runs the function on it and backs the folder up; the drill takes that latest.
+backup_tampered() {
+  local dir=$work/tamper-$1
+  mkdir -p "$dir"
+  restic restore "$good_snapshot" --target "$dir" >/dev/null
+  "$2" "$dir"
+  (cd "$dir" && restic backup -q backup-staging registry/blobs >/dev/null)
+}
+empty_registry() {
+  sqlite3 "$1/backup-staging/production.sqlite3" 'DELETE FROM layers; UPDATE manifests SET config_digest = NULL'
+  find "$1/registry/blobs" -mindepth 1 -delete
+}
+stray_files() {
+  local blob
+  blob=$(find "$1/registry/blobs" -type f ! -name '00*' | head -n 1)
+  mkdir -p "$1/registry/blobs/sha256/00"
+  cp "$blob" "$1/registry/blobs/sha256/00/"
+  printf 'note' >"$1/registry/blobs/notes.txt"
+}
+
+# 4. No references and no blob files: an empty list is not "0 missing".
+backup_tampered empty empty_registry
+run_drill "restore drill with no references and no blob files fails" 1 "$work/drill.env"
+if grep -q '^FAIL - referenced blobs: 0 references, 0 blob files' "$work/drill.out" &&
+  grep -q '^       error: no references read from the restored main DB$' "$work/drill.out" &&
+  grep -q '^       error: no files under registry/blobs$' "$work/drill.out"; then
+  pass "empty reference list and empty blob folder are both reported"
+else
+  fail "empty reference list and empty blob folder are both reported"
+fi
+
+# 5. Files not at a digest path (wrong prefix folder, stray file); an image
+# reference the drill would pull already exists; anonymous pull is off.
+backup_tampered stray stray_files
+kept_ref=127.0.0.1:$drill_port/drill/oldest:v1
+images+=("$kept_ref")
+docker tag "$app_image" "$kept_ref"
+printf 'RAILS_MASTER_KEY=%s\nREGISTRY_ANONYMOUS_PULL=false\n' "$master_key" >"$work/drill-private.env"
+run_drill "restore drill with files not at a digest path fails" 1 "$work/drill-private.env" 1
+if grep -q '^FAIL - blob content: 0 of 4 files do not match their digest, 2 files are not at a digest path' "$work/drill.out" &&
+  grep -q '^       not a digest path: notes.txt$' "$work/drill.out" &&
+  grep -q '^       not a digest path: sha256/00/' "$work/drill.out" &&
+  grep -q '^ok   - referenced blobs: ' "$work/drill.out"; then
+  pass "files not at a digest path are reported by the content check"
+else
+  fail "files not at a digest path are reported by the content check"
+fi
+if docker image inspect "$kept_ref" >/dev/null 2>&1 &&
+  grep -q "^info - pull: $kept_ref already existed locally" "$work/drill.out" &&
+  grep -q "^ok   - pull: $kept_ref$" "$work/drill.out"; then
+  pass "an image reference that existed before the drill is kept"
+else
+  fail "an image reference that existed before the drill is kept"
+fi
+docker rmi "$kept_ref" >/dev/null
+if grep -q '^skip - list: web UI needs a Google sign-in' "$work/drill.out" &&
+  grep -q '^ok   - list: /v2/_catalog' "$work/drill.out"; then
+  pass "with anonymous pull off the web list is skipped and the catalog checked"
+else
+  fail "with anonymous pull off the web list is skipped and the catalog checked"
 fi
 
 if [ "$failures" -ne 0 ]; then
