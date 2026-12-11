@@ -5,9 +5,10 @@
 # the named volume, no .env), a local restic REST server in --append-only mode
 # (container ldr-backup-test-<random>-rest), and the local fake webhook receiver.
 # Needs docker (Compose 2.24 or later), restic, sqlite3, python3, curl and flock.
-# Uses backup.sh's default lock /run/lock/lite-docker-registry-backup.lock, so do
-# not run it next to a real backup. Removes only the containers, networks,
-# volumes, built image, lock file and temporary files this run made.
+# All runs share one lock file in the test's temporary folder; /run/lock is not
+# touched, and backup.sh's default lock path is only checked as text. Removes
+# only the containers, networks, volumes, built image and temporary files this
+# run made.
 # Usage: script/ops/backup_test.sh   (exit 0 = all checks passed)
 set -euo pipefail
 
@@ -19,10 +20,7 @@ project=ldr-backup-test-$run_id
 rest_name=$project-rest
 rest_image=restic/rest-server:0.14.0
 work=$(mktemp -d)
-receiver_pid="" rest_id="" compose_started="" other_id="" made_lock=""
-# backup.sh's default lock; the test uses it so that it checks the default.
-default_lock=/run/lock/lite-docker-registry-backup.lock
-if [ ! -e "$default_lock" ]; then made_lock=1; fi
+receiver_pid="" rest_id="" compose_started="" other_id=""
 
 compose() {
   REGISTRY_HOST=localhost docker compose -p "$project" \
@@ -43,7 +41,6 @@ cleanup() {
   if [ -n "$rest_id" ]; then
     docker rm -f "$rest_id" >/dev/null 2>&1 || true
   fi
-  if [ -n "$made_lock" ]; then rm -f "$default_lock"; fi
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -130,6 +127,16 @@ blobs="$work/storage/registry/blobs"
 layer1_hex=$(printf 'layer1' | sha256sum | cut -d' ' -f1)
 layer1_path="$blobs/sha256/${layer1_hex:0:2}/$layer1_hex"
 m2_digest="sha256:$(printf 'm2' | sha256sum | cut -d' ' -f1)"
+
+# Every run below shares this lock, as runs on one host share the default.
+export BACKUP_LOCK_FILE="$work/backup.lock"
+# The default lock is one fixed path per host, whatever the container.
+# shellcheck disable=SC2016 # the line is matched literally
+if grep -qxF 'lock_file=${BACKUP_LOCK_FILE:-/run/lock/lite-docker-registry-backup.lock}' "$backup"; then
+  pass "default lock is /run/lock/lite-docker-registry-backup.lock"
+else
+  fail "default lock is /run/lock/lite-docker-registry-backup.lock"
+fi
 
 received() { wc -l <"$work/received" | tr -d ' '; }
 last_success() { cat "$BACKUP_LAST_SUCCESS_FILE" 2>/dev/null || true; }
