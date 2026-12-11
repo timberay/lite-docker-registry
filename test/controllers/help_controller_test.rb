@@ -71,6 +71,6 @@ class HelpControllerTest < ActionDispatch::IntegrationTest
     assert_response :ok
     assert_includes response.body, "docker build --platform linux/amd64 --provenance=false --sbom=false -t"
     assert_select "p", text: /containerd image store/
-    assert_select "p", text: /legacy builder.*DOCKER_BUILDKIT=0.*leave the flags out/m
+    assert_select "p", text: /rejects these flags as unknown.*DOCKER_BUILDKIT=0.*Docker CLI before 23\.0.*leave the flags out/m
   end
 end

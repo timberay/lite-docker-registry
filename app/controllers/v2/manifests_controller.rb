@@ -54,7 +54,8 @@ class V2::ManifestsController < V2::BaseController
         "Attestations make even a single-platform image an image index. Plain docker build adds " \
         "them on Docker with the containerd image store, and docker buildx build --push adds them " \
         "with a builder such as the docker-container driver; pass --provenance=false --sbom=false to both. " \
-        "The legacy builder (DOCKER_BUILDKIT=0) rejects these flags and adds no attestations; leave them out there."
+        "If docker build rejects these flags as unknown (DOCKER_BUILDKIT=0, or Docker CLI before 23.0), " \
+        "it adds no attestations; leave them out."
     end
 
     payload = read_manifest_body!

@@ -84,9 +84,9 @@ The installer can't do these for you, and **order matters**:
 > even a single-platform image into an image index: plain `docker build` attaches
 > them on Docker with the containerd image store (the default for new Docker
 > Engine 29 installs), as does `docker buildx build --push` with a builder such as
-> the docker-container driver. The legacy builder (`DOCKER_BUILDKIT=0`) does not
-> accept these flags and adds no attestations, so leave the flags out when you
-> use it.
+> the docker-container driver. If `docker build` rejects these flags as unknown
+> (the legacy builder with `DOCKER_BUILDKIT=0`, or a Docker CLI before 23.0), it
+> adds no attestations, so leave the flags out.
 
 ## Operations
 
