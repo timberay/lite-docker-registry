@@ -11,6 +11,8 @@
 #                 since the last run: warning when any, else ok. A line counts
 #                 only when the whole line parses as a JSON object with
 #                 "event":"app_error" and string error_class and source.
+#   app-container whether the container is the one the last run read:
+#                 warning once when it was replaced, else ok.
 #   job-failures  rows in solid_queue_failed_executions: warning when any,
 #                 naming the job class of the latest failure, else ok.
 #   gc-age        time since the last finished CleanupOrphanedBlobsJob
@@ -18,22 +20,27 @@
 #                 jobs for 1 day): critical when over 1 hour or none, else ok.
 #
 # The log is read in windows: each run reads up to now (docker logs --until)
-# and, once its app-errors result is sent or not needed, records the container
+# and, once its app-container and app-errors results are sent or not needed,
+# records the container
 # ID and the next nanosecond as the next run's --since, so a line is counted by
 # one run only. A missing container or a failed read or send exits non-zero
 # and keeps the record, so the next run reads that window again. The first run
 # (no record) reads the log from the container's start, errors already logged
 # included. When the container ID differs from the record (the container was
-# replaced), the new container is read from its start, and that run sends
-# app-errors as warning even without errors, saying the previous container's
-# log after the recorded boundary may not have been collected; the next run
-# returns to ok, so each deploy that replaces the container sends two alerts.
+# replaced), the new container is read from its start, and app-container is
+# sent as warning, saying the previous container's log after the recorded
+# boundary may not have been collected. It is a check of its own, so it
+# arrives even while app-errors stays warning. If that send fails, the new ID
+# is not recorded and the next run sends it again. The next run returns
+# app-container to ok, so each deploy that replaces the container sends two
+# app-container alerts (warning, then ok).
 #
 # Limits:
 # - notify.sh sends a state again only when it changes or after 24 hours
 #   (plan 5.1 noise policy). While app-errors stays warning, new errors are
 #   not alerted again until it returns to ok or 24 hours pass; their lines stay
-#   in the container log.
+#   in the container log. Likewise, a second replacement detected by the run
+#   right after a replacement warning is not alerted again within 24 hours.
 # - An exception message logged by Rails can itself hold a line that is a
 #   whole app_error JSON object. The log alone gives no way to tell that line
 #   from the subscriber's own line, so it is counted as an app error.
@@ -94,24 +101,24 @@ if container_id=$(docker inspect --type container --format '{{.Id}}' "$container
   if [ -r "$window_file" ]; then
     read -r last_id last_ns <"$window_file" || true
   fi
-  since_args=() note=""
-  if [ -n "$last_id" ] && [ "$last_id" = "$container_id" ]; then
-    since_args=(--since "$(ns_to_docker "$last_ns")")
-  elif [ -n "$last_id" ]; then
-    note="; container replaced, so the previous container's log after $(date -u -d "@${last_ns:0:${#last_ns}-9}" +%FT%TZ) may not have been collected"
+  since_args=()
+  container_sent=0
+  if [ -n "$last_id" ] && [ "$last_id" != "$container_id" ]; then
+    notify app-container warning "container replaced (now ${container_id:0:12}), so the previous container's log after $(date -u -d "@${last_ns:0:${#last_ns}-9}" +%FT%TZ) may not have been collected" || container_sent=$?
+  else
+    [ -n "$last_id" ] && since_args=(--since "$(ns_to_docker "$last_ns")")
+    notify app-container ok "watching container ${container_id:0:12}" || container_sent=$?
   fi
   if summary=$(docker logs "${since_args[@]}" --until "$(ns_to_docker "$until_ns")" \
     "$container_id" 2>&1 | python3 -I -c "$parse_app_errors"); then
     count=${summary%%$'\n'*}
     sent=0
     if [ "$count" -gt 0 ]; then
-      notify app-errors warning "$count app_error line(s) in the container log: ${summary#*$'\n'}$note" || sent=$?
-    elif [ -n "$note" ]; then
-      notify app-errors warning "no new app_error lines$note" || sent=$?
+      notify app-errors warning "$count app_error line(s) in the container log: ${summary#*$'\n'}" || sent=$?
     else
       notify app-errors ok "no new app_error lines" || sent=$?
     fi
-    if [ "$sent" -eq 0 ]; then
+    if [ "$sent" -eq 0 ] && [ "$container_sent" -eq 0 ]; then
       printf '%s %s\n' "$container_id" "$((until_ns + 1))" >"$window_file.tmp"
       mv "$window_file.tmp" "$window_file"
     else

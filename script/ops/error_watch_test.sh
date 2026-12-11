@@ -5,14 +5,15 @@
 # outside (no app code change). Needs bash, curl, python3 and docker; nothing
 # leaves 127.0.0.1. The image tag and container name are unique to each run,
 # and on exit it removes only the containers, image tag and temp files it
-# created.
+# created. ERROR_WATCH_TEST_RUN_ID fixes the names; the test uses it to check
+# its own refusal to start over existing names.
 # Usage: script/ops/error_watch_test.sh   (exit 0 = all checks passed)
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 watch="$here/error_watch.sh"
-run_id=$(date +%s%N)-$$
+run_id=${ERROR_WATCH_TEST_RUN_ID:-$(date +%s%N)-$$}
 image=lite-docker-registry-error-watch-test:$run_id
 container=lite-docker-registry-error-watch-test-$run_id
 # Not created by the test's own run: they must survive its cleanup.
@@ -22,6 +23,9 @@ work=$(mktemp -d)
 receiver_pid=""
 image_built=0
 container_ids=()
+own_tags=()
+bystander_id=""
+bystander_tag_made=0
 
 cleanup_run() {
   local id
@@ -29,6 +33,10 @@ cleanup_run() {
     docker rm -f -v "$id" >/dev/null 2>&1 || true
   done
   container_ids=()
+  for id in "${own_tags[@]}"; do
+    docker rmi "$id" >/dev/null 2>&1 || true
+  done
+  own_tags=()
   if [ "$image_built" -eq 1 ]; then
     docker rmi "$image" >/dev/null 2>&1 || true
     image_built=0
@@ -41,8 +49,12 @@ cleanup() {
     wait "$receiver_pid" 2>/dev/null || true
   fi
   cleanup_run
-  docker rm -f -v "$bystander" >/dev/null 2>&1 || true
-  docker rmi "$bystander_tag" >/dev/null 2>&1 || true
+  if [ -n "$bystander_id" ]; then
+    docker rm -f -v "$bystander_id" >/dev/null 2>&1 || true
+  fi
+  if [ "$bystander_tag_made" -eq 1 ]; then
+    docker rmi "$bystander_tag" >/dev/null 2>&1 || true
+  fi
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -198,7 +210,7 @@ fi
 # First run reads the log from the container's start: the earlier error counts.
 run_watch
 expect_run "first run sends the error logged before it, job failures ok, GC never run critical" 0 \
-  "[app-errors] WARNING,[gc-age] CRITICAL,[job-failures] OK"
+  "[app-container] OK,[app-errors] WARNING,[gc-age] CRITICAL,[job-failures] OK"
 expect_text "first run counts the one earlier request exception" app-errors \
   "1 app_error line(s) in the container log: ActiveRecord::StatementInvalid (application.action_dispatch) x1"
 expect_text "GC with no finished run is named as such" gc-age "no finished"
@@ -274,38 +286,71 @@ else
   fail "a missing container keeps the window"
 fi
 
-# Container replaced under the same name (as Compose and Kamal do): the new
-# container is read from its start and the message names the possible gap.
-docker rm -f -v "${container_ids[0]}" >/dev/null
-start_container
+# gap_note <window record>: the replacement text for that recorded boundary.
+gap_note() {
+  printf "so the previous container's log after %s may not have been collected" \
+    "$(date -u -d "@$(($(cut -d' ' -f2 <<<"$1") / 1000000000))" +%FT%TZ)"
+}
+
+# replace_container: remove the current container and start a new one under
+# the same name, as Compose and Kamal do on a deploy.
+replace_container() {
+  docker rm -f -v "${container_ids[${#container_ids[@]} - 1]}" >/dev/null
+  start_container
+}
+
+# A replacement is read from the new container's start and sent as an
+# app-container warning naming the possible gap; the next run returns to ok.
+window_before=$(cat "$ERROR_WATCH_STATE_DIR/app-errors.window")
+replace_container
 raise_request_exception 1
 run_watch
-expect_run "after a replacement the new container's error is sent" 0 \
-  "[app-errors] WARNING,[job-failures] OK"
+expect_run "after a replacement the gap and the new container's error are sent" 0 \
+  "[app-container] WARNING,[app-errors] WARNING,[job-failures] OK"
 expect_text "the replacement run counts the new container's error from its start" app-errors \
   "1 app_error line(s) in the container log: ActiveRecord::StatementInvalid (application.action_dispatch) x1"
-expect_text "the replacement message names the possible gap" app-errors \
-  "container replaced, so the previous container's log after $(date -u -d "@$(($(cut -d' ' -f2 <<<"$window_before") / 1000000000))" +%FT%TZ) may not have been collected"
+expect_text "the replacement warning names the possible gap" app-container "$(gap_note "$window_before")"
 if [ "$(window_id)" = "${container_ids[1]}" ]; then
   pass "the window records the new container ID"
 else
   fail "the window records the new container ID: $(cat "$ERROR_WATCH_STATE_DIR/app-errors.window")"
 fi
 run_watch
-expect_run "the next run on the new container counts nothing again" 0 "[app-errors] OK"
-expect_no_text "the next run on the same container has no replacement note" app-errors "container replaced"
+expect_run "the next run on the new container returns app-container to ok and counts nothing again" 0 \
+  "[app-container] OK,[app-errors] OK"
 
-# A replacement with no errors in the new container is still sent once as a
-# warning, so the possible gap is reported; the next run returns to ok.
+# A replacement without errors in the new container still sends the warning.
 window_before=$(cat "$ERROR_WATCH_STATE_DIR/app-errors.window")
-docker rm -f -v "${container_ids[1]}" >/dev/null
-start_container
+replace_container
 run_watch
-expect_run "a replacement without errors is sent as an app-errors warning" 0 "[app-errors] WARNING"
-expect_text "the error-free replacement message names the possible gap" app-errors \
-  "no new app_error lines; container replaced, so the previous container's log after $(date -u -d "@$(($(cut -d' ' -f2 <<<"$window_before") / 1000000000))" +%FT%TZ) may not have been collected"
+expect_run "a replacement without errors is sent as an app-container warning" 0 "[app-container] WARNING"
+expect_text "the error-free replacement warning names the possible gap" app-container "$(gap_note "$window_before")"
 run_watch
-expect_run "the run after an error-free replacement returns to ok" 0 "[app-errors] OK"
+expect_run "the run after an error-free replacement returns to ok" 0 "[app-container] OK"
+
+# A replacement while app-errors is already warning still sends the
+# replacement warning; a failed send of it keeps the old ID, so the next run
+# sends it again.
+raise_request_exception 1
+run_watch
+expect_run "an error before the next replacement makes app-errors warning" 0 "[app-errors] WARNING"
+window_before=$(cat "$ERROR_WATCH_STATE_DIR/app-errors.window")
+replace_container
+raise_request_exception 1
+printf '%s\n' "${hook_url%/hook}/fail" >"$NOTIFY_WEBHOOK_FILE"
+run_watch
+expect_run "a failed replacement warning send exits non-zero" 1 ""
+if [ "$(cat "$ERROR_WATCH_STATE_DIR/app-errors.window")" = "$window_before" ]; then
+  pass "a failed replacement warning send keeps the old container ID"
+else
+  fail "a failed replacement warning send keeps the old container ID"
+fi
+printf '%s\n' "$hook_url" >"$NOTIFY_WEBHOOK_FILE"
+run_watch
+expect_run "the replacement warning arrives while app-errors stays warning" 0 "[app-container] WARNING"
+expect_text "that warning names the possible gap" app-container "$(gap_note "$window_before")"
+run_watch
+expect_run "the run after it returns app-container to ok" 0 "[app-container] OK,[app-errors] OK"
 
 status=0
 "$watch" >/dev/null 2>&1 || status=$?
@@ -315,10 +360,38 @@ else
   fail "no container argument exits 2 (got $status)"
 fi
 
+# A run whose names already exist stops without touching them. Here the
+# names of a second run are taken in advance (owned by this run).
+child_id=$run_id-child
+child_tag=lite-docker-registry-error-watch-test:$child_id-bystander
+child_container=lite-docker-registry-error-watch-test-$child_id-bystander
+docker tag "$image" "$child_tag"
+own_tags+=("$child_tag")
+container_ids+=("$(docker create --name "$child_container" "$child_tag")")
+status=0
+ERROR_WATCH_TEST_RUN_ID=$child_id "$here/error_watch_test.sh" >"$work/child" 2>&1 || status=$?
+if [ "$status" -eq 1 ] && grep -q 'already exists' "$work/child" &&
+  docker image inspect "$child_tag" >/dev/null 2>&1 &&
+  docker container inspect "$child_container" >/dev/null 2>&1; then
+  pass "a run over an existing tag stops and leaves the tag and container"
+else
+  fail "a run over an existing tag stops and leaves the tag and container (exit $status: $(cat "$work/child"))"
+fi
+docker rmi "$child_tag" >/dev/null
+status=0
+ERROR_WATCH_TEST_RUN_ID=$child_id "$here/error_watch_test.sh" >"$work/child" 2>&1 || status=$?
+if [ "$status" -eq 1 ] && grep -q "container $child_container already exists" "$work/child" &&
+  docker container inspect "$child_container" >/dev/null 2>&1; then
+  pass "a run over an existing container stops and leaves the container"
+else
+  fail "a run over an existing container stops and leaves the container (exit $status: $(cat "$work/child"))"
+fi
+
 # Cleanup removes only what this run created: a tag and a container it did
 # not create (here made for the check) stay.
 docker tag "$image" "$bystander_tag"
-docker create --name "$bystander" "$bystander_tag" >/dev/null
+bystander_tag_made=1
+bystander_id=$(docker create --name "$bystander" "$bystander_tag")
 removed_ids=("${container_ids[@]}")
 cleanup_run
 left=0
