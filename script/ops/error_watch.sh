@@ -31,23 +31,26 @@
 # sent as warning, saying the previous container's log after the recorded
 # boundary may not have been collected. It is a check of its own, so it
 # arrives even while app-errors stays warning. If that send fails, the new ID
-# is not recorded and the next run sends it again. The next run returns
-# app-container to ok, so each deploy that replaces the container sends two
-# app-container alerts (warning, then ok).
+# is not recorded and the next run sends it again. Every replacement sends
+# its warning, even one found by the run right after an earlier replacement
+# warning: the run first clears notify.sh's last app-container state. The next
+# run without a replacement returns app-container to ok, so a deploy that
+# replaces the container sends two app-container alerts (warning, then ok).
 #
 # Limits:
 # - notify.sh sends a state again only when it changes or after 24 hours
 #   (plan 5.1 noise policy). While app-errors stays warning, new errors are
 #   not alerted again until it returns to ok or 24 hours pass; their lines stay
-#   in the container log. Likewise, a second replacement detected by the run
-#   right after a replacement warning is not alerted again within 24 hours.
+#   in the container log.
 # - An exception message logged by Rails can itself hold a line that is a
 #   whole app_error JSON object. The log alone gives no way to tell that line
 #   from the subscriber's own line, so it is counted as an app error.
 #
 # Environment:
 #   ERROR_WATCH_STATE_DIR  log window record (default /var/lib/lite-docker-registry/error-watch)
-#   NOTIFY_WEBHOOK_FILE, NOTIFY_STATE_DIR  passed on to notify.sh
+#   NOTIFY_WEBHOOK_FILE, NOTIFY_STATE_DIR  passed on to notify.sh; a
+#     replacement run removes app-container.state from NOTIFY_STATE_DIR
+#     (default /var/lib/lite-docker-registry/notify)
 #
 # Exit status: 0 all read and sent; 1 a read or send failed (the other checks
 # still run); 2 usage error. Needs bash, docker and python3 on the host and
@@ -104,6 +107,9 @@ if container_id=$(docker inspect --type container --format '{{.Id}}' "$container
   since_args=()
   container_sent=0
   if [ -n "$last_id" ] && [ "$last_id" != "$container_id" ]; then
+    # Forget the last app-container state so notify.sh sends this warning
+    # even right after an earlier replacement warning.
+    rm -f "${NOTIFY_STATE_DIR:-/var/lib/lite-docker-registry/notify}/app-container.state"
     notify app-container warning "container replaced (now ${container_id:0:12}), so the previous container's log after $(date -u -d "@${last_ns:0:${#last_ns}-9}" +%FT%TZ) may not have been collected" || container_sent=$?
   else
     [ -n "$last_id" ] && since_args=(--since "$(ns_to_docker "$last_ns")")

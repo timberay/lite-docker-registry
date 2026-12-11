@@ -325,8 +325,15 @@ replace_container
 run_watch
 expect_run "a replacement without errors is sent as an app-container warning" 0 "[app-container] WARNING"
 expect_text "the error-free replacement warning names the possible gap" app-container "$(gap_note "$window_before")"
+# Replaced again before any ok run: the second replacement is sent as well.
+window_before=$(cat "$ERROR_WATCH_STATE_DIR/app-errors.window")
+replace_container
 run_watch
-expect_run "the run after an error-free replacement returns to ok" 0 "[app-container] OK"
+expect_run "a second replacement right after a replacement warning is sent again" 0 "[app-container] WARNING"
+expect_text "the second warning names the new container and its own gap" app-container \
+  "container replaced (now ${container_ids[${#container_ids[@]} - 1]:0:12}), $(gap_note "$window_before")"
+run_watch
+expect_run "the run after the replacements returns to ok" 0 "[app-container] OK"
 
 # A replacement while app-errors is already warning still sends the
 # replacement warning; a failed send of it keeps the old ID, so the next run
