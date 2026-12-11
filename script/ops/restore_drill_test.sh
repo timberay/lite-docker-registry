@@ -17,7 +17,8 @@
 # first backup fail it when they hold no references and no blob files, or a
 # file that is not at a digest path; a local image reference under the drill
 # address stops the drill before anything is pulled and keeps its image; a
-# failing image listing during cleanup fails the drill; with anonymous pull off
+# failing image listing during cleanup fails the drill; a second drill on the
+# same port stops at once and leaves the first one alone; with anonymous pull off
 # the web list is skipped. After every drill run no container, volume or
 # network of a drill project is left.
 # Needs docker (Compose 2.24 or later), restic, sqlite3, python3, curl and flock.
@@ -174,6 +175,7 @@ docker rmi "$source_registry/drill/oldest:v1" "$source_registry/drill/newest:v1"
 export BACKUP_EXCEPTIONS_FILE="$work/malformed-refs"
 export BACKUP_LAST_SUCCESS_FILE="$work/backup-state/backup-last-success"
 export BACKUP_LOCK_FILE="$work/backup.lock"
+export DRILL_LOCK_DIR="$work/drill-locks"
 if "$here/backup.sh" "$container" >"$work/backup.out" 2>&1; then
   pass "backup.sh backs up the source registry"
 else
@@ -256,6 +258,63 @@ else
   fail "it stops before restoring and the existing reference keeps its image"
 fi
 docker rmi "$taken_ref" >/dev/null
+
+# Two drills on one port: while the first holds the lock with its images
+# pulled (a docker wrapper pauses it before its web list check), a second run
+# stops at once with exit 1 and leaves the first one's images and result alone.
+mkdir -p "$work/shim-pause"
+cat >"$work/shim-pause/docker" <<SHIM
+#!/usr/bin/env bash
+if [ "\$1" = exec ] && [[ "\$*" == *anonymous_pull_enabled* ]]; then
+  touch "$work/shim-pause/paused"
+  for _ in \$(seq 600); do
+    [ -e "$work/shim-pause/release" ] && break
+    sleep 0.1
+  done
+fi
+exec "$(command -v docker)" "\$@"
+SHIM
+chmod +x "$work/shim-pause/docker"
+drill_images() {
+  docker images --digests --format '{{.Repository}} {{.Tag}} {{.Digest}} {{.ID}}' |
+    grep "^127.0.0.1:$drill_port/" | sort || true
+}
+first_status=0
+PATH="$work/shim-pause:$PATH" "$drill" "$app_image" "$work/drill.env" "$drill_port" "$work/pat" \
+  >"$work/drill-first.out" 2>&1 &
+first_pid=$!
+for _ in $(seq 1200); do
+  [ -e "$work/shim-pause/paused" ] && break
+  sleep 0.1
+done
+images_before=$(drill_images)
+second_status=0
+second_started=$(date +%s)
+"$drill" "$app_image" "$work/drill.env" "$drill_port" "$work/pat" >"$work/drill.out" 2>&1 || second_status=$?
+second_took=$(($(date +%s) - second_started))
+images_after=$(drill_images)
+touch "$work/shim-pause/release"
+wait "$first_pid" || first_status=$?
+if [ -e "$work/shim-pause/paused" ] && [ "$second_status" -eq 1 ] && [ "$second_took" -le 5 ] &&
+  grep -q "^FAIL - another restore drill on 127.0.0.1:$drill_port is running" "$work/drill.out" &&
+  ! grep -q 'compose config\|cleanup' "$work/drill.out"; then
+  pass "a second drill on the same port stops at once with exit 1, cleanup skipped (${second_took} s)"
+else
+  fail "a second drill on the same port stops at once with exit 1, cleanup skipped (exit $second_status, ${second_took} s)"
+  sed 's/^/       /' "$work/drill.out"
+fi
+if [ "$(grep -c . <<<"$images_before")" -ge 2 ] && [ "$images_after" = "$images_before" ]; then
+  pass "the first drill's pulled images are untouched by the second run"
+else
+  fail "the first drill's pulled images are untouched by the second run (before: $images_before; after: $images_after)"
+fi
+if [ "$first_status" -eq 0 ] && grep -q '^all checks passed$' "$work/drill-first.out" &&
+  [ "$(drill_left)" = "$left_before" ] && [ "$(pulled_left)" = 0 ]; then
+  pass "the first drill still passes and cleans up after its own run"
+else
+  fail "the first drill still passes and cleans up after its own run (exit $first_status)"
+  sed 's/^/       /' "$work/drill-first.out"
+fi
 
 # The image listing fails during cleanup (a docker wrapper fails every
 # "docker images" after the first, which is the check before the pulls).

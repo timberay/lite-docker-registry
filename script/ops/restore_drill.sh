@@ -20,6 +20,14 @@
 #   BACKUP_EXCEPTIONS_FILE  malformed references allowed (plan Q7), same file,
 #                           format and default as backup.sh
 #   TMPDIR                  where the snapshot is restored; needs its size free
+#   DRILL_LOCK_DIR          folder of the per-port lock files, default /run/lock
+#
+# One drill per drill address: a run holds an exclusive lock (flock) on
+# $DRILL_LOCK_DIR/lite-docker-registry-restore-drill-<port>.lock from before the
+# image reference check to the end of cleanup. A run that cannot take it stops
+# at once (exit 1) without touching anything, cleanup included. The drill address
+# 127.0.0.1:<port> is for drills only: nothing outside a drill may create image
+# references under it while a drill runs (cleanup removes all of them).
 #
 # Checklist (plan 4.6 steps; [script] = done here, [manual] = by the operator):
 #   1. [manual] Use a host or VM other than the production server (Q9 (A)).
@@ -73,7 +81,7 @@
 #
 # Run as root (it sets the restored files' owner to uid 1000). Exit status: 0 all
 # checks passed; 1 a check or step failed; 2 usage error. Needs bash, docker
-# (Compose 2.24 or later), restic, sqlite3, python3, curl and realpath. Prints no
+# (Compose 2.24 or later), restic, sqlite3, python3, curl, flock and realpath. Prints no
 # secret values.
 set -euo pipefail
 
@@ -105,6 +113,13 @@ die() {
 pat_email="" pat_token=""
 read -r pat_email pat_token <"$pat_file" || true
 [ -n "$pat_email" ] && [ -n "$pat_token" ] || die "PAT file $pat_file is not one line '<email> <token>'"
+
+# Taken before anything else is touched; held until the process exits.
+lock_dir=${DRILL_LOCK_DIR:-/run/lock}
+lock_file=$lock_dir/lite-docker-registry-restore-drill-$port.lock
+mkdir -p "$lock_dir" || die "creating $lock_dir failed"
+exec 9>>"$lock_file" || die "opening $lock_file failed"
+flock -n 9 || die "another restore drill on $registry is running ($lock_file)"
 
 project=ldr-restore-drill-$(python3 -I -c 'import secrets; print(secrets.token_hex(4))')
 work=$(mktemp -d)
