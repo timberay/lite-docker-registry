@@ -39,11 +39,12 @@
 #      and exits 1.
 #   6. [script] The checks of the 4.6 table, one "ok"/"FAIL" line each, then the
 #      time from the start of `restic restore` to the last successful pull (RTO).
-#   7. [script] Removes the drill containers, network, volumes, the image
-#      references its pulls created (references that existed before are kept)
-#      and the restored files, and checks with list commands that none is left;
-#      a failed removal or listing fails the drill. [manual] Remove the env and
-#      PAT files.
+#   7. [script] Removes the drill containers, network, volumes, every image
+#      reference under 127.0.0.1:<port>/ and the restored files, and checks with
+#      list commands that none is left; a failed removal or listing fails the
+#      drill. Before restoring, the drill stops (exit 1, nothing pulled) if any
+#      local image reference under 127.0.0.1:<port>/ already exists, so all it
+#      removes were made by its pulls. [manual] Remove the env and PAT files.
 #   Not checked: Google sign-in (the drill address is not an OAuth redirect URI;
 #   the credential decryption check stands in for it).
 #
@@ -108,18 +109,41 @@ read -r pat_email pat_token <"$pat_file" || true
 project=ldr-restore-drill-$(python3 -I -c 'import secrets; print(secrets.token_hex(4))')
 work=$(mktemp -d)
 compose_file=$work/compose.yml
-pulled=()
+own_registry=""
 compose() { docker compose -p "$project" -f "$compose_file" "$@"; }
+
+# registry_refs: prints the local image references under $registry/, one per
+# line (repo:tag, and repo@digest); fails when the image listing fails.
+registry_refs() {
+  local out
+  out=$(docker images --digests --format '{{.Repository}} {{.Tag}} {{.Digest}}') || return 1
+  awk -v prefix="$registry/" 'index($1, prefix) == 1 {
+    if ($2 != "<none>") print $1 ":" $2
+    if ($3 != "<none>") print $1 "@" $3
+  }' <<<"$out"
+}
 
 # cleanup: returns 1 when a removal or a listing fails or something is left.
 cleanup() {
   local problems=() ref kind left
   compose down -v --remove-orphans >/dev/null 2>&1 || problems+=("docker compose down failed")
-  for ref in "${pulled[@]}"; do
-    if docker image inspect "$ref" >/dev/null 2>&1; then
-      docker rmi "$ref" >/dev/null 2>&1 || problems+=("docker rmi $ref failed")
+  # Every reference under $registry/ was made by this run (checked at the
+  # start), so all are removed: tags first, then digests the engine kept.
+  if [ -n "$own_registry" ]; then
+    local round refs
+    for round in tags digests; do
+      refs=$(registry_refs) || { problems+=("listing images failed"); break; }
+      if [ "$round" = tags ]; then refs=$(grep -v '@' <<<"$refs" || true); fi
+      while IFS= read -r ref; do
+        [ -z "$ref" ] || docker rmi "$ref" >/dev/null 2>&1 || problems+=("docker rmi $ref failed")
+      done <<<"$refs"
+    done
+    if refs=$(registry_refs); then
+      [ -z "$refs" ] || problems+=("images left: $(tr '\n' ' ' <<<"$refs")")
+    else
+      problems+=("listing images failed")
     fi
-  done
+  fi
   rm -rf "$work" || problems+=("removing $work failed")
   [ ! -e "$work" ] || problems+=("$work is left")
   for kind in container volume network; do
@@ -131,9 +155,6 @@ cleanup() {
         { problems+=("listing ${kind}s failed"); continue; }
     fi
     [ -z "$left" ] || problems+=("${kind}s left: $(tr '\n' ' ' <<<"$left")")
-  done
-  for ref in "${pulled[@]}"; do
-    if docker image inspect "$ref" >/dev/null 2>&1; then problems+=("image $ref left"); fi
   done
   if [ "${#problems[@]}" -eq 0 ]; then
     echo "ok   - cleanup: no container, volume, network, pulled image or file of $project left"
@@ -171,6 +192,12 @@ config=$(compose config 2>/dev/null) || die "docker compose config failed (CONFI
 count=$(printf '%s\n' "$config" | grep -c SOLID_QUEUE_IN_PUMA || true)
 [ "$count" -eq 0 ] || die "SOLID_QUEUE_IN_PUMA is set (FAIL count=$count); remove it from $env_file"
 pass "compose config holds no SOLID_QUEUE_IN_PUMA (PASS)"
+# The pulls must not touch images that are already local: stop if any image
+# reference under the drill address exists, so all of them at cleanup are ours.
+existing=$(registry_refs) || die "listing local images failed"
+[ -z "$existing" ] || die "local image references under $registry/ exist; remove them or use another port: $(tr '\n' ' ' <<<"$existing")"
+own_registry=1
+pass "no local image reference under $registry/ before the drill"
 
 # 4.
 started=$(date +%s)
@@ -363,16 +390,7 @@ if [ -z "$newest" ] || [ "$newest" = "$oldest" ]; then
 else
   IFS='|' read -r new_repo new_tag new_digest <<<"$newest"
   IFS='|' read -r old_repo old_tag _ <<<"$oldest"
-  refs=("$registry/$new_repo:$new_tag" "$registry/$old_repo:$old_tag" "$registry/$new_repo@$new_digest")
-  # References that existed before the pulls are kept at cleanup.
-  for ref in "${refs[@]}"; do
-    if docker image inspect "$ref" >/dev/null 2>&1; then
-      printf 'info - pull: %s already existed locally; it is kept at cleanup\n' "$ref"
-    else
-      pulled+=("$ref")
-    fi
-  done
-  for ref in "${refs[@]}"; do
+  for ref in "$registry/$new_repo:$new_tag" "$registry/$old_repo:$old_tag" "$registry/$new_repo@$new_digest"; do
     if docker pull -q "$ref" >"$work/pull.out" 2>&1; then
       pass "pull: $ref"
     else
