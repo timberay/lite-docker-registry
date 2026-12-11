@@ -18,7 +18,7 @@ project=ldr-backup-test-$run_id
 rest_name=$project-rest
 rest_image=restic/rest-server:0.14.0
 work=$(mktemp -d)
-receiver_pid="" rest_id="" compose_started=""
+receiver_pid="" rest_id="" compose_started="" lock_file=""
 
 compose() {
   REGISTRY_HOST=localhost docker compose -p "$project" \
@@ -36,7 +36,7 @@ cleanup() {
   if [ -n "$rest_id" ]; then
     docker rm -f "$rest_id" >/dev/null 2>&1 || true
   fi
-  chmod -R u+w "$work" 2>/dev/null || true
+  if [ -n "$lock_file" ]; then rm -f "$lock_file"; fi
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -91,6 +91,10 @@ EOF
 compose_started=1
 compose up -d --build --wait app >/dev/null 2>&1
 container=$(compose ps -q app)
+container_name=$(docker inspect -f '{{.Name}}' "$container")
+container_name=${container_name#/}
+# backup.sh's default lock for this container (removed at the end).
+lock_file=/run/lock/lite-docker-registry-backup-$container_name.lock
 
 export BACKUP_EXCEPTIONS_FILE="$work/malformed-refs"
 mkdir -p "$work/backup-state"
@@ -288,7 +292,9 @@ else
 fi
 
 # 7. A second run while one is in progress fails with an alert and leaves the
-# running one's staging folder alone; the running one still succeeds.
+# running one's staging folder alone; the running one still succeeds. A third
+# run that names the container instead of its ID and records its success time
+# elsewhere is blocked the same way.
 mkdir -p "$work/shim-slow"
 cat >"$work/shim-slow/restic" <<EOF
 #!/usr/bin/env bash
@@ -312,6 +318,12 @@ second_status=0
 "$backup" "$container" >"$work/out" 2>&1 || second_status=$?
 second_alert=$(tail -n 1 "$work/received")
 second_count=$(received)
+rm -rf "$NOTIFY_STATE_DIR"
+third_status=0
+BACKUP_LAST_SUCCESS_FILE="$work/other-state/backup-last-success" \
+  "$backup" "$container_name" >"$work/out.third" 2>&1 || third_status=$?
+third_alert=$(tail -n 1 "$work/received")
+third_count=$(received)
 staging_kept=no
 if [ -e "$work/storage/backup-staging/production.sqlite3" ]; then staging_kept=yes; fi
 first_status=0
@@ -323,12 +335,20 @@ else
   fail "second concurrent run fails with one CRITICAL alert (exit $second_status, alert: $second_alert)"
   sed 's/^/       /' "$work/out"
 fi
-if [ "$staging_kept" = yes ]; then
-  pass "second concurrent run leaves the running staging folder"
+if [ "$third_status" -eq 1 ] && grep -q "another backup run is still in progress" "$work/out.third" &&
+  [ "$third_count" -eq $((before_count + 2)) ] && [[ "$third_alert" == *"[backup] CRITICAL:"* ]] &&
+  [ ! -e "$work/other-state/backup-last-success" ]; then
+  pass "concurrent run by name with another success time path fails with one CRITICAL alert"
 else
-  fail "second concurrent run leaves the running staging folder"
+  fail "concurrent run by name with another success time path fails with one CRITICAL alert (exit $third_status, alert: $third_alert)"
+  sed 's/^/       /' "$work/out.third"
 fi
-if [ "$first_status" -eq 0 ] && [ "$(received)" -eq $((before_count + 2)) ] &&
+if [ "$staging_kept" = yes ]; then
+  pass "blocked concurrent runs leave the running staging folder"
+else
+  fail "blocked concurrent runs leave the running staging folder"
+fi
+if [ "$first_status" -eq 0 ] && [ "$(received)" -eq $((before_count + 3)) ] &&
   [[ "$(tail -n 1 "$work/received")" == *"[backup] OK:"* ]] &&
   [ "$(last_success)" != "$before_success" ]; then
   pass "first concurrent run still succeeds"
@@ -337,10 +357,17 @@ else
   sed 's/^/       /' "$work/out.first"
 fi
 
-# 8. The success time cannot be written: failure, alert, previous time kept.
-chmod a-w "$work/backup-state"
-run_backup "success time that cannot be written fails" nonzero
-chmod u+w "$work/backup-state"
+# 8. The success time cannot be written (its parent is a regular file, which
+# also stops root): failure, alert, the recorded time kept.
+saved_success=$(last_success)
+: >"$work/not-a-folder"
+BACKUP_LAST_SUCCESS_FILE="$work/not-a-folder/backup-last-success" \
+  run_backup "success time that cannot be written fails" nonzero
+if [ -n "$saved_success" ] && [ "$(last_success)" = "$saved_success" ]; then
+  pass "success time write failure keeps the recorded time"
+else
+  fail "success time write failure keeps the recorded time (was '$saved_success', now '$(last_success)')"
+fi
 if grep -q "writing the success time failed" "$work/out"; then
   pass "success time write failure is reported"
 else
