@@ -1,0 +1,9 @@
+# Every 30 minutes (on the hour and half hour, host local time).
+[Unit]
+Description=Run lite-docker-registry disk and backup age monitor every 30 minutes
+
+[Timer]
+OnCalendar=*-*-* *:00,30:00
+
+[Install]
+WantedBy=timers.target

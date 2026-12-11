@@ -1,0 +1,13 @@
+# App error, failed job and GC age watch (OPS-05). Installed by
+# script/ops/systemd/README.md.
+[Unit]
+Description=lite-docker-registry app error and job watch (OPS-05)
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/lite-docker-registry/ops.env
+# The app container is looked up on every run (Kamal renames it on each deploy).
+ExecStart=/bin/sh -c 'exec /usr/local/lib/lite-docker-registry/error_watch.sh "$$(docker ps -q --latest --filter status=running --filter "$$APP_CONTAINER_FILTER")"'
+# A non-zero exit (a missing container, a failed read) sends no alert of its
+# own: report the run's result as check "error-watch-run".
+ExecStopPost=/bin/sh -c 'if [ "$$SERVICE_RESULT" = success ]; then s=ok; else s=critical; fi; exec /usr/local/lib/lite-docker-registry/notify.sh error-watch-run "$$s" "error_watch.sh ended with $$SERVICE_RESULT (exit status $$EXIT_STATUS); see journalctl -u %n"'

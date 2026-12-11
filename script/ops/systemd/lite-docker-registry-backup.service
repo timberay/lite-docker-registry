@@ -1,0 +1,13 @@
+# Daily off-host backup (OPS-05). Installed by script/ops/systemd/README.md.
+# backup.sh alerts on every failure itself, so this unit adds no run-status alert.
+[Unit]
+Description=lite-docker-registry off-host backup (OPS-05)
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/lite-docker-registry/ops.env
+# One fixed lock path in a root-only folder; start manual runs with systemctl.
+Environment=BACKUP_LOCK_FILE=/var/lib/lite-docker-registry/backup.lock
+# The app container is looked up on every run (Kamal renames it on each deploy).
+# None found -> an empty name -> backup.sh fails and alerts.
+ExecStart=/bin/sh -c 'exec /usr/local/lib/lite-docker-registry/backup.sh "$$(docker ps -q --latest --filter status=running --filter "$$APP_CONTAINER_FILTER")"'

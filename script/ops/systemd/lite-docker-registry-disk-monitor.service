@@ -1,0 +1,12 @@
+# Disk, DB growth and backup age monitor (OPS-05). Installed by
+# script/ops/systemd/README.md.
+[Unit]
+Description=lite-docker-registry disk and backup age monitor (OPS-05)
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/lite-docker-registry/ops.env
+ExecStart=/usr/local/lib/lite-docker-registry/disk_monitor.sh
+# A non-zero exit (e.g. 3, a measurement failed) sends no alert of its own:
+# report the run's result as check "disk-monitor-run".
+ExecStopPost=/bin/sh -c 'if [ "$$SERVICE_RESULT" = success ]; then s=ok; else s=critical; fi; exec /usr/local/lib/lite-docker-registry/notify.sh disk-monitor-run "$$s" "disk_monitor.sh ended with $$SERVICE_RESULT (exit status $$EXIT_STATUS); see journalctl -u %n"'

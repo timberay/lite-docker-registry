@@ -1,0 +1,10 @@
+# Daily at 02:00 host local time (plan 4.4). No Persistent=: a missed run is not
+# caught up at boot; the backup-age monitor alerts after 26 hours instead.
+[Unit]
+Description=Run lite-docker-registry off-host backup daily at 02:00
+
+[Timer]
+OnCalendar=*-*-* 02:00:00
+
+[Install]
+WantedBy=timers.target

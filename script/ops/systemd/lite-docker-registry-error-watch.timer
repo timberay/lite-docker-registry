@@ -1,0 +1,10 @@
+# Every 30 minutes (on the hour and half hour, host local time). GC runs every
+# 30 minutes and gc-age alerts past 1 hour.
+[Unit]
+Description=Run lite-docker-registry app error and job watch every 30 minutes
+
+[Timer]
+OnCalendar=*-*-* *:00,30:00
+
+[Install]
+WantedBy=timers.target
