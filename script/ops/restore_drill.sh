@@ -28,6 +28,7 @@
 # at once (exit 1) without touching anything, cleanup included. The drill address
 # 127.0.0.1:<port> is for drills only: nothing outside a drill may create image
 # references under it while a drill runs (cleanup removes all of them).
+# All drills on a host must use the same DRILL_LOCK_DIR (default /run/lock); set it only to isolate tests.
 #
 # Checklist (plan 4.6 steps; [script] = done here, [manual] = by the operator):
 #   1. [manual] Use a host or VM other than the production server (Q9 (A)).
