@@ -63,6 +63,9 @@ is_int "$transient_gib" || die "DISK_TRANSIENT_GIB must be a whole number of GiB
 is_int "$warn_pct" || die "DISK_WARN_PCT must be a whole number"
 is_int "$crit_pct" || die "DISK_CRIT_PCT must be a whole number"
 is_int "$backup_max_age_hours" || die "BACKUP_MAX_AGE_HOURS must be a whole number"
+# Settings are decimal even with a leading zero ("08" is 8, not bad octal).
+transient_gib=$((10#$transient_gib)) warn_pct=$((10#$warn_pct)) crit_pct=$((10#$crit_pct))
+backup_max_age_hours=$((10#$backup_max_age_hours))
 [ -d "$storage_dir" ] || die "storage directory not found: $storage_dir"
 [ -d "$docker_root" ] || die "Docker root not found: $docker_root"
 
@@ -77,6 +80,7 @@ if [ "$storage_dev" != "$root_dev" ]; then
   root_transient_gib=${DOCKER_ROOT_TRANSIENT_GIB:-}
   is_int "$root_transient_gib" ||
     die "Docker root is a separate file system; DOCKER_ROOT_TRANSIENT_GIB must be a whole number of GiB (plan 5.2)"
+  root_transient_gib=$((10#$root_transient_gib))
 fi
 
 # A check whose measurement fails sends nothing (not even ok) and the run exits 3.
@@ -145,13 +149,15 @@ if $separate_root; then
   disk_check disk-docker-root "$docker_root" $((root_transient_gib * gib))
 fi
 
-# Backup age. Only a whole file of one past epoch line counts as a backup.
+# Backup age. Only a whole file of one past epoch line, written as date +%s
+# writes it (no leading zero, no more digits than shell arithmetic holds),
+# counts as a backup.
 now=$(date +%s)
 last=""
 if [ -r "$backup_file" ] && [ "$(wc -l <"$backup_file")" -le 1 ]; then
   last=$(<"$backup_file")
 fi
-if ! is_int "$last" || [ "$last" -gt "$now" ]; then
+if ! [[ "$last" =~ ^[1-9][0-9]{0,17}$ ]] || [ "$last" -gt "$now" ]; then
   notify backup-age critical "no valid last backup success record in $backup_file"
 elif [ $((now - last)) -gt $((backup_max_age_hours * 3600)) ]; then
   notify backup-age critical "last backup succeeded $(((now - last) / 3600)) hours ago (limit $backup_max_age_hours)"
@@ -174,7 +180,7 @@ if [ "${#db_sizes[@]}" -eq "${#db_names[@]}" ]; then
   fi
   prev="" latest=""
   read -r prev latest < <(tail -n 2 "$db_size_log" |
-    awk '{ v = ($2 ~ /^production=[0-9]+$/) ? substr($2, 12) : "x"; printf "%s ", v } END { print "" }') || true
+    awk '{ v = ($2 ~ /^production=(0|[1-9][0-9]*)$/) ? substr($2, 12) : "x"; printf "%s ", v } END { print "" }') || true
   if is_int "${latest:-}" && is_int "$prev" && [ "$prev" -gt 0 ] && [ "$latest" -ge $((prev * 2)) ]; then
     notify db-growth warning "main DB grew from $prev to $latest bytes since the previous date"
   else

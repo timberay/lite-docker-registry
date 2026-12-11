@@ -128,13 +128,15 @@ run_monitor DISK_WARN_PCT=$((pct + 1)) DISK_CRIT_PCT=$((pct + 2))
 expect "fresh backup again sends ok" "[backup-age] OK" 2
 
 # A missing or malformed record is critical, like no backup at all.
-for bad in missing empty text future multiline; do
+for bad in missing empty text future multiline leading-zero too-long; do
   case "$bad" in
   missing) rm -f "$BACKUP_LAST_SUCCESS_FILE" ;;
   empty) : >"$BACKUP_LAST_SUCCESS_FILE" ;;
   text) printf '2026-12-11T02:00:00Z\n' >"$BACKUP_LAST_SUCCESS_FILE" ;;
   future) printf '%s\n' $((now + 3600)) >"$BACKUP_LAST_SUCCESS_FILE" ;;
   multiline) printf '%s\ngarbage\n' "$now" >"$BACKUP_LAST_SUCCESS_FILE" ;;
+  leading-zero) printf '0%s\n' "$now" >"$BACKUP_LAST_SUCCESS_FILE" ;;
+  too-long) printf '99999999999999999999\n' >"$BACKUP_LAST_SUCCESS_FILE" ;;
   esac
   before=$(count "[backup-age] CRITICAL")
   run_monitor DISK_WARN_PCT=$((pct + 1)) DISK_CRIT_PCT=$((pct + 2))
@@ -142,6 +144,24 @@ for bad in missing empty text future multiline; do
   printf '%s\n' "$now" >"$BACKUP_LAST_SUCCESS_FILE"
   run_monitor DISK_WARN_PCT=$((pct + 1)) DISK_CRIT_PCT=$((pct + 2))
 done
+
+# Settings with a leading zero are decimal: "09" is 9, not a bad octal number.
+# zero_nines <n>: "0" and more 9s than <n> has digits, so larger than <n>.
+zero_nines() { printf '0%s' "$(printf '%*s' $((${#1} + 1)) '' | tr ' ' 9)"; }
+before=$(count "[disk-volume] CRITICAL")
+run_monitor DISK_WARN_PCT=$((pct + 1)) DISK_CRIT_PCT=$((pct + 2)) \
+  DISK_TRANSIENT_GIB="$(zero_nines $((avail / 1073741824)))"
+expect "DISK_TRANSIENT_GIB with a leading zero is decimal" "[disk-volume] CRITICAL" $((before + 1))
+run_monitor DISK_WARN_PCT=$((pct + 1)) DISK_CRIT_PCT=$((pct + 2))
+run_monitor DISK_WARN_PCT="0$pct" DISK_CRIT_PCT="0$pct"
+expect "DISK_WARN_PCT and DISK_CRIT_PCT with a leading zero are decimal" "[disk-volume] CRITICAL" $((before + 2))
+run_monitor DISK_WARN_PCT=$((pct + 1)) DISK_CRIT_PCT=$((pct + 2))
+before=$(count "[backup-age] CRITICAL")
+printf '%s\n' $((now - 10 * 3600)) >"$BACKUP_LAST_SUCCESS_FILE"
+run_monitor DISK_WARN_PCT=$((pct + 1)) DISK_CRIT_PCT=$((pct + 2)) BACKUP_MAX_AGE_HOURS=09
+expect "BACKUP_MAX_AGE_HOURS=09 is 9 hours" "[backup-age] CRITICAL" $((before + 1))
+printf '%s\n' "$now" >"$BACKUP_LAST_SUCCESS_FILE"
+run_monitor DISK_WARN_PCT=$((pct + 1)) DISK_CRIT_PCT=$((pct + 2))
 
 # DB growth: one record per local calendar date with all 4 DBs (each with -wal);
 # the main DB at 2x the previous date's record warns.
@@ -205,6 +225,16 @@ expect "only the main DB doubling warns, not the cache DB" "[db-growth] OK" 2
 day_log "$yesterday" 0 0 0 0
 run_monitor TZ="$tz" DISK_WARN_PCT=$((pct + 1)) DISK_CRIT_PCT=$((pct + 2))
 expect "growth from an empty (0 byte) record is not a warning" "[db-growth] WARNING" 1
+# The script writes sizes without leading zeros; such a record is malformed and
+# not compared, like any other damaged line.
+day_log "$yesterday" 0900 1 1 1
+run_monitor TZ="$tz" DISK_WARN_PCT=$((pct + 1)) DISK_CRIT_PCT=$((pct + 2))
+expect "a size record with a leading zero is not compared" "[db-growth] WARNING" 1
+if [ ! -s "$work/stderr" ]; then
+  pass "a size record with a leading zero causes no error"
+else
+  fail "a size record with a leading zero causes no error: $(cat "$work/stderr")"
+fi
 rm -f "$STORAGE_DIR"/production*
 
 # Configuration errors exit 2 and send nothing.
@@ -259,6 +289,11 @@ if [ "$shm_dev" != none ] && [ "$shm_dev" != "$(stat -c %d "$work")" ]; then
   run_monitor DOCKER_ROOT="$other_fs" DOCKER_ROOT_TRANSIENT_GIB=$((oavail / 1073741824 + 1)) \
     DISK_WARN_PCT=$((opct > pct ? opct + 1 : pct + 1)) DISK_CRIT_PCT=101
   expect "Docker root below its own need is critical" "[disk-docker-root] CRITICAL" 1
+  run_monitor DOCKER_ROOT="$other_fs" DOCKER_ROOT_TRANSIENT_GIB=0 \
+    DISK_WARN_PCT=$((opct > pct ? opct + 1 : pct + 1)) DISK_CRIT_PCT=101
+  run_monitor DOCKER_ROOT="$other_fs" DOCKER_ROOT_TRANSIENT_GIB="$(zero_nines $((oavail / 1073741824)))" \
+    DISK_WARN_PCT=$((opct > pct ? opct + 1 : pct + 1)) DISK_CRIT_PCT=101
+  expect "DOCKER_ROOT_TRANSIENT_GIB with a leading zero is decimal" "[disk-docker-root] CRITICAL" 2
   expect "the volume stays ok meanwhile" "[disk-volume] CRITICAL" "$crit"
 else
   printf 'skip - Docker root on another file system: /dev/shm is not a separate file system\n'
