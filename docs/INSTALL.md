@@ -101,10 +101,11 @@ docker compose logs -f caddy      # TLS / proxy logs
 Docker rotates each service's log (`json-file`, `100m` x `5` files, set in
 `docker-compose.yml`), so each service keeps at most about 500 MB of logs on disk.
 
-Every unhandled exception (a request error or a failed Solid Queue job) also
-writes one JSON line with `"event":"app_error"` to the app log, with the exception
+Every unhandled exception that Rails reports through its error reporter (a request
+error or an exception inside a job) also writes one JSON line with `"event":"app_error"` to the app log, with the exception
 class and, when present, the request ID and job class, but never the exception
-message. Optional host tools for backup, disk and error alerts are in
+message. A job that Solid Queue fails without such a report (for example when it
+prunes a dead worker process) leaves no log line, only a failed-job record. Optional host tools for backup, disk and error alerts are in
 `script/ops`; install their timers with `script/ops/systemd/README.md`. The
 restore drill (`script/ops/restore_drill.sh`) is run by hand and is not part of
 that install; its usage is in the script's header comment and in section 4.6 of
@@ -185,7 +186,8 @@ and `registry/blobs`. **There is no automatic off-host backup** — set one up
 
 ### Upgrading
 
-First read *From 2.x to 3.0.0* below and change any setting it names (for
+On a 3.0.x install, follow *From 3.0.x to 3.1.0* below. On a 1.x or 2.x
+install, first read *From 2.x to 3.0.0* below and change any setting it names (for
 example `PUMA_THREADS`). Then upgrade once: a 2.x install runs the commands
 below; a 1.x (`open-repo`) install runs the data copy under *From 1.x*
 instead, which ends with the same `./install.sh`.
@@ -197,8 +199,9 @@ git pull
 
 #### From 3.0.x to 3.1.0
 
-No action needed: 3.1.0 has no breaking change and no migration, setting or
-environment variable change.
+Run the usual update commands at the top of *Upgrading* (`git pull`, then
+`./install.sh`). 3.1.0 has no breaking change and needs no setting, environment
+variable or migration step beyond that.
 
 #### From 2.x to 3.0.0
 

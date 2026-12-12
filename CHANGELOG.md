@@ -12,10 +12,13 @@ setting, environment variable, API or status-code change.
 
 ### New
 
-- **One JSON log line per unhandled exception** — every unhandled request
-  exception or failed Solid Queue job writes `{"event":"app_error",…}` to the app
-  log with the exception class and source, plus the request ID and job class when
-  present. The exception message, headers and params are never written.
+- **One JSON log line per reported unhandled exception** — every unhandled
+  exception that Rails reports through its error reporter (a request error or an
+  exception inside a job) writes `{"event":"app_error",…}` to the app log with the exception class and source, plus the request ID and job class when
+  present. The exception message, headers and params are never written. A job
+  that Solid Queue fails without such a report (for example when it prunes a dead
+  worker process) leaves no log line; it appears only in the failed-job records,
+  which `error_watch.sh` checks separately.
 - **Host operations tools in `script/ops`** — a webhook alert sender
   (`notify.sh`), a restic backup with a snapshot reference check (`backup.sh`),
   a disk, database growth and backup age monitor (`disk_monitor.sh`), an app
