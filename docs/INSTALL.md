@@ -105,7 +105,7 @@ Every unhandled exception that Rails reports through its error reporter (a reque
 error or an exception inside a job) also writes one JSON line with `"event":"app_error"` to the app log, with the exception
 class and, when present, the request ID and job class, but never the exception
 message. A job that Solid Queue fails without such a report (for example when it
-prunes a dead worker process) leaves no app_error line, only a failed-job record. Optional host tools for backup, disk and error alerts are in
+prunes a dead worker process) leaves no app_error line; `error_watch.sh` finds it in the failed-job records. Optional host tools for backup, disk and error alerts are in
 `script/ops`; install their timers with `script/ops/systemd/README.md`. The
 restore drill (`script/ops/restore_drill.sh`) is run by hand and is not part of
 that install; its usage is in the script's header comment and in section 4.6 of
