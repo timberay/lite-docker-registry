@@ -5,6 +5,36 @@ keeps the entries of each release since `lite-docker-registry-v3.0.0`, newest
 first. Entries for the next release collect under `## Unreleased` until it is
 tagged.
 
+## lite-docker-registry-v3.1.0 — 2026-12-12
+
+No upgrade action: there are no breaking changes, and no database migration,
+setting, environment variable, API or status-code change.
+
+### New
+
+- **One JSON log line per unhandled exception** — every unhandled request
+  exception or failed Solid Queue job writes `{"event":"app_error",…}` to the app
+  log with the exception class, source, request ID and job class. The exception
+  message, headers and params are never written.
+- **Host operations tools in `script/ops`** — a webhook alert sender
+  (`notify.sh`), a restic backup with a snapshot reference check (`backup.sh`),
+  a disk, database growth and backup age monitor (`disk_monitor.sh`), an app
+  error, failed job and GC age watcher (`error_watch.sh`), systemd timers with
+  an install procedure (`script/ops/systemd/README.md`) and a restore drill
+  (`restore_drill.sh`). They are optional, run only on the host and are not
+  started by `./install.sh`. They passed local rehearsals only; the checks on a
+  production server are still open.
+
+### Changes
+
+- The `415` hint for a manifest with attestations names
+  `--provenance=false --sbom=false`, covers plain `docker build` on the
+  containerd image store, and tells users of a builder that rejects these flags
+  as unknown to leave them out. The response format is unchanged.
+- `bin/ci` runs `shellcheck` on the `script/ops` shell scripts (development
+  environment), and `docker_cli_test.sh` no longer reads the caller's Docker
+  credentials.
+
 ## lite-docker-registry-v3.0.0 — 2026-12-10
 
 Upgrading from 2.x: the upgrade actions below are collected as one checklist

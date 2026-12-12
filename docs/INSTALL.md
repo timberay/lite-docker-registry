@@ -101,6 +101,13 @@ docker compose logs -f caddy      # TLS / proxy logs
 Docker rotates each service's log (`json-file`, `100m` x `5` files, set in
 `docker-compose.yml`), so each service keeps at most about 500 MB of logs on disk.
 
+Every unhandled exception (a request error or a failed Solid Queue job) also
+writes one JSON line with `"event":"app_error"` to the app log, with the exception
+class, request ID and job class but never the exception message. Optional host
+tools for backup, disk and error alerts and a restore drill are in `script/ops`;
+install them with `script/ops/systemd/README.md`. They passed local rehearsals
+only, and their production-server checks are still open.
+
 ### Puma threads and database pool
 
 `RAILS_MAX_THREADS` (default `16`) is the only setting for both the Puma threads
@@ -184,6 +191,11 @@ instead, which ends with the same `./install.sh`.
 git pull
 ./install.sh         # rebuilds the image; db:prepare runs on boot (idempotent)
 ```
+
+#### From 3.0.x to 3.1.0
+
+No action needed: 3.1.0 has no breaking change and no migration, setting or
+environment variable change.
 
 #### From 2.x to 3.0.0
 

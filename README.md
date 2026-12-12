@@ -109,7 +109,8 @@ cp .env.example .env     # set REGISTRY_HOST and REGISTRY_ADMIN_EMAIL
 `install.sh` is idempotent and prints the go-live steps (DNS, Google OAuth, and
 the admin's first sign-in — which must happen **before** the first push). See
 **[docs/INSTALL.md](docs/INSTALL.md)** for the full guide: backup, internal CA,
-and troubleshooting. For multi-server / zero-downtime deploys, use Kamal — see
+troubleshooting, and the optional host backup and alert tools (`script/ops`,
+not yet verified on a production server). For multi-server / zero-downtime deploys, use Kamal — see
 [Deployment](#deployment).
 
 **Upgrading from 2.x?** 3.0.0 has breaking changes. Follow the checklist under

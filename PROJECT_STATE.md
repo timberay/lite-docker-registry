@@ -1,13 +1,13 @@
 # PROJECT_STATE
 
 > Lifecycle Stage: Launch (since 2026-12-07)
-> Last Updated: 2026-12-10T10:32:35+09:00 by Tonny Kim (session: release-v3.0.0-docs)
+> Last Updated: 2026-12-12T00:00:00+09:00 by Tonny Kim (session: release-v3.1.0-docs)
 
 ## Current Phase
-Phase 6 — `lite-docker-registry-v3.0.0` released 2026-12-10 (SemVer MAJOR: breaking
-registry auth, tag DELETE, GC, retention and Web UI read-access changes; see
-`CHANGELOG.md` and `docs/INSTALL.md` → Upgrading → From 2.x to 3.0.0).
-Previous release: `lite-docker-registry-v2.0.0` (2026-12-07).
+Phase 6 — `lite-docker-registry-v3.1.0` released 2026-12-12 (SemVer MINOR: the
+`app_error` log line, `script/ops` host tools and a fuller 415 hint; no upgrade
+action; see `CHANGELOG.md` and `docs/INSTALL.md` → Upgrading → From 3.0.x to 3.1.0).
+Previous release: `lite-docker-registry-v3.0.0` (2026-12-10, SemVer MAJOR).
 No active spec/plan; next feature cycle not started.
 
 ## Locked Decisions
@@ -28,7 +28,8 @@ See `docs/decisions/README.md` for the index. Locked entries appear here as one-
 - Verify real Google sign-in after deploy (omniauth 2.2.0 / oauth2 2.1.0 bump)
 - Existing 1.x Compose installs: migrate data volume (docs/INSTALL.md → Upgrading → From 1.x)
 - Remaining review items (docs/research/2026-12-07-feature-review-improvements.md 7.4–7.5):
-  AUTH-01/AUTH-02 minimal fix, OPS-05, SEC-03, OPS-02/OPS-03 measurement, DOC-01–04,
+  AUTH-01/AUTH-02 minimal fix, OPS-05 (local L1–L7 done in `script/ops`; production
+  steps S1–S6 on hold until the production server is ready), SEC-03, OPS-02/OPS-03 measurement, DOC-01–04,
   production data checks (SEC-01 steps 4–5, INT-09 step 3)
 - Pre-existing risk recorded, not fixed: Compose path cuts downloads slower than
   ~270 KiB/s via Puma's fixed 10-second write timeout
