@@ -14,8 +14,8 @@ setting, environment variable, API or status-code change.
 
 - **One JSON log line per unhandled exception** — every unhandled request
   exception or failed Solid Queue job writes `{"event":"app_error",…}` to the app
-  log with the exception class, source, request ID and job class. The exception
-  message, headers and params are never written.
+  log with the exception class and source, plus the request ID and job class when
+  present. The exception message, headers and params are never written.
 - **Host operations tools in `script/ops`** — a webhook alert sender
   (`notify.sh`), a restic backup with a snapshot reference check (`backup.sh`),
   a disk, database growth and backup age monitor (`disk_monitor.sh`), an app

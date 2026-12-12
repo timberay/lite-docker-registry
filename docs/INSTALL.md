@@ -103,10 +103,13 @@ Docker rotates each service's log (`json-file`, `100m` x `5` files, set in
 
 Every unhandled exception (a request error or a failed Solid Queue job) also
 writes one JSON line with `"event":"app_error"` to the app log, with the exception
-class, request ID and job class but never the exception message. Optional host
-tools for backup, disk and error alerts and a restore drill are in `script/ops`;
-install them with `script/ops/systemd/README.md`. They passed local rehearsals
-only, and their production-server checks are still open.
+class and, when present, the request ID and job class, but never the exception
+message. Optional host tools for backup, disk and error alerts are in
+`script/ops`; install their timers with `script/ops/systemd/README.md`. The
+restore drill (`script/ops/restore_drill.sh`) is run by hand and is not part of
+that install; its usage is in the script's header comment and in section 4.6 of
+`docs/research/2026-12-11-ops-05-backup-monitoring-plan.md`. The tools passed
+local rehearsals only, and their production-server checks are still open.
 
 ### Puma threads and database pool
 
