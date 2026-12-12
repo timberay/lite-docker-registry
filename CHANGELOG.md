@@ -17,7 +17,7 @@ setting, environment variable, API or status-code change.
   exception inside a job) writes `{"event":"app_error",…}` to the app log with the exception class and source, plus the request ID and job class when
   present. The exception message, headers and params are never written. A job
   that Solid Queue fails without such a report (for example when it prunes a dead
-  worker process) leaves no log line; it appears only in the failed-job records,
+  worker process) leaves no app_error line; it appears only in the failed-job records,
   which `error_watch.sh` checks separately.
 - **Host operations tools in `script/ops`** — a webhook alert sender
   (`notify.sh`), a restic backup with a snapshot reference check (`backup.sh`),
