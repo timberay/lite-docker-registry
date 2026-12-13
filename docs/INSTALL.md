@@ -43,7 +43,7 @@ time; `./install.sh --down` stops the stack but keeps your data volume.
 |---|---|---|
 | `RAILS_MASTER_KEY` | yes | Auto-filled from `config/master.key`; set by hand only if absent. |
 | `REGISTRY_HOST` | yes | Registry FQDN, no scheme (e.g. `registry.example.com`). Used in every docker command and for the TLS cert. |
-| `REGISTRY_ADMIN_EMAIL` | yes | Google account that owns auto-created repos / break-glass admin. See the ordering trap below. |
+| `REGISTRY_ADMIN_EMAIL` | yes | Google account that owns auto-created repos / break-glass admin. Admin is checked against this value on every request, so changing it (and restarting) moves admin rights without a new sign-in. See the ordering trap below. |
 | `RAILS_ASSUME_SSL` / `RAILS_FORCE_SSL` | yes (Caddy) | Keep both `true` behind Caddy. Both `false` only for plain-HTTP-no-proxy. |
 | `REGISTRY_ALLOWED_EMAIL_DOMAINS` | no | Comma-separated sign-up allowlist. Empty = any Google-verified email. |
 | `REGISTRY_ANONYMOUS_PULL` | no | `true` (default) allows reads (catalog, tags, manifests, blobs) without a token and Web UI browsing without sign-in; `false` requires a PAT and a sign-in to browse. `GET /v2/` always answers `401` without credentials, so Docker with the legacy image store must `docker login` even to pull. |

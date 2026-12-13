@@ -5,6 +5,31 @@ keeps the entries of each release since `lite-docker-registry-v3.0.0`, newest
 first. Entries for the next release collect under `## Unreleased` until it is
 tagged.
 
+## Unreleased
+
+### Changes
+
+- **Global admin follows `REGISTRY_ADMIN_EMAIL` on every request**
+  ([ADR-0009](docs/decisions/ADR-0009-admin-follows-registry-admin-email-on-every-check.md)).
+  Admin (write to and delete any repository) used to be fixed at the user's
+  first sign-in. Now the user's email is compared with the setting each time
+  admin is checked, case-insensitively and without trimming whitespace. After
+  the app restarts with a new value, the named user is admin and the previous
+  admin is not, on the web and on PATs issued earlier, with no new sign-in. An
+  unset value means no admin. Repository owner and member permissions do not
+  change. The `users.admin` column is no longer read or written; no migration.
+
+### Upgrade check
+
+- Not a breaking change of the documented interface: an install whose admin is
+  the account named by `REGISTRY_ADMIN_EMAIL` sees no change. An account flagged
+  admin by setting `users.admin` in the console is no longer admin unless its
+  email matches the setting, and only one account can be admin. Before
+  upgrading, list the flagged accounts and compare them with
+  `REGISTRY_ADMIN_EMAIL` (on the Compose path:
+  `docker compose exec app bin/rails runner 'puts User.where(admin: true).pluck(:email)'`),
+  then set the variable to the account that should keep break-glass.
+
 ## lite-docker-registry-v3.1.0 — 2026-12-12
 
 No upgrade action: there are no breaking changes, and no database migration,

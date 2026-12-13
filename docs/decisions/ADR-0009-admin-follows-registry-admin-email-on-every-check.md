@@ -1,0 +1,55 @@
+# ADR-0009: Global admin follows `REGISTRY_ADMIN_EMAIL` on every check
+
+- **Status:** Accepted
+- **Date:** 2026-12-13
+- **Supersedes:** (none)
+- **Superseded by:** (none)
+
+## Context
+
+The global admin (break-glass: write to and delete any repository) was stored in
+`users.admin`, set only when the user row was created at the first sign-in
+(review item AUTH-01). Setting `REGISTRY_ADMIN_EMAIL` after that user's first
+sign-in never made them admin. Changing it to another email left the previous
+admin with break-glass on the web and on their existing PATs, and nothing in the
+code or the docs could take it away. The README documented the old behavior
+("granted on first sign-in"), so ADR-0003 applies.
+
+Options considered:
+
+1. Sync `users.admin` with the setting at each sign-in.
+2. Compare the user's email with the setting every time admin is checked.
+3. Sync every user's `users.admin` with the setting at boot.
+4. Keep the column and document a manual grant and revoke procedure.
+
+Option 1 never revokes from a previous admin who does not sign in again, and
+PATs work without a sign-in.
+
+## Decision
+
+Option 2 (owner decision, 2026-12-13). `User#admin?` compares the user's email
+with the current `REGISTRY_ADMIN_EMAIL` on every call, case-insensitively and
+without trimming whitespace (the comparison `User.admin_email?` already used).
+Every admin check (`RepositoryAuthorization#authorize_for!`, which serves the
+web and the V2 API) goes through it. An unset or blank setting means no admin.
+A change takes effect on the first request after the app loads the new value
+(a restart, as for any `.env` change), on the web and on existing PATs, with no
+new sign-in. Only global admin moves: repository owner and member roles are
+judged as before.
+
+`users.admin` stays in the schema but is no longer read, and sign-up no longer
+writes it (new rows keep the default `false`). Dropping the column is left out
+to keep the change minimal.
+
+## Consequences
+
+- Positive: setting or changing `REGISTRY_ADMIN_EMAIL` grants or revokes
+  break-glass without anyone signing in, including on PATs issued before the
+  change.
+- Negative: an account flagged admin in the console (`users.admin = true`) is no
+  longer admin unless its email matches the setting, and there can be at most
+  one admin. `users.admin` values in existing databases are now misleading.
+- Neutral: an install whose admin is the account named by the setting, the
+  documented setup, sees no change. Not a breaking change of the documented
+  interface; the release notes still list the console-flag case as an upgrade
+  check.

@@ -22,6 +22,7 @@ See `docs/decisions/README.md` for the index. Locked entries appear here as one-
 - ADR-0006 — GC keeps a tagless manifest for 24 hours after it lost its last tag (Accepted, 2026-12-10)
 - ADR-0007 — A tag-reference manifest DELETE removes only that tag (Accepted, 2026-12-10)
 - ADR-0008 — Web read pages require sign-in when anonymous pull is off (Accepted, 2026-12-10)
+- ADR-0009 — Global admin follows `REGISTRY_ADMIN_EMAIL` on every check (Accepted, 2026-12-13)
 
 ## Active Work
 - Deployed 2.x installs: apply the 3.0.0 upgrade checklist (docs/INSTALL.md → Upgrading → From 2.x to 3.0.0)

@@ -155,7 +155,7 @@ variables. TLS, OAuth, and admin-bootstrap details are in [docs/INSTALL.md](docs
 | `RETENTION_DAYS_WITHOUT_PULL` | `90` | Days without a pull before a manifest is eligible for expiration; a tag is deleted only if it was also last pushed longer ago than this |
 | `RETENTION_MIN_PULL_COUNT` | `5` | Manifests with fewer total pulls than this are eligible |
 | `RETENTION_PROTECT_LATEST` | `true` | Never auto-delete the `latest` tag |
-| `REGISTRY_ADMIN_EMAIL` | _(none)_ | Email granted `admin=true` on first Web UI sign-in |
+| `REGISTRY_ADMIN_EMAIL` | _(none)_ | Email of the break-glass admin, checked on every request (web and PAT); changing it moves admin rights without a new sign-in ([ADR-0009](docs/decisions/ADR-0009-admin-follows-registry-admin-email-on-every-check.md)) |
 | `REGISTRY_ANONYMOUS_PULL` | `true` | Allow reads (GET/HEAD of the catalog, tag lists, manifests and blobs under `/v2/`) without a token. Defaults to `true` for internal/trusted-network use; set `false` to require a token on pulls and a Web UI sign-in to browse repositories, tags and tag history. The `GET /v2/` ping always asks for credentials, so Docker with the legacy image store needs `docker login` even to pull ([ADR-0004](docs/decisions/ADR-0004-challenge-registry-ping-for-docker-login.md)). |
 | `REGISTRY_ALLOWED_EMAIL_DOMAINS` | _(none)_ | Comma-separated email domains allowed to sign in via OAuth (e.g. `timberay.com,example.org`). Empty (default) allows any verified email; set it to restrict sign-up to your organization. |
 | `RAILS_ASSUME_SSL` | `false` | Trust `X-Forwarded-Proto` from a TLS-terminating proxy (Caddy/Nginx). Set `true` when behind one. |
@@ -180,7 +180,7 @@ Lite Docker Registry has two authentication surfaces:
      client_id: "xxx.apps.googleusercontent.com"
      client_secret: "GOCSPX-..."
    ```
-4. Set `REGISTRY_ADMIN_EMAIL=<your-email>`. The first user to sign in with that email is flagged `admin=true`.
+4. Set `REGISTRY_ADMIN_EMAIL=<your-email>`. The user with that email is admin; it is checked on every request, so changing the value (and restarting) grants or revokes admin without a new sign-in.
 5. _(optional)_ Restrict sign-up to your organization with `REGISTRY_ALLOWED_EMAIL_DOMAINS=timberay.com,example.org`. Only verified emails on those domains may sign in; an empty value (default) allows any verified Google account.
 
 > **Allowlist scope & limits**
