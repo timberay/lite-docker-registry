@@ -1063,12 +1063,17 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
     match their name (INT-09) can remain.
   - **Steps:**
     1. Read-only, can run now: look for malformed digests in `blobs.digest`, `manifests.config_digest` and the layer
-       digests inside manifest bodies (SEC-01 step 4).
+       digests inside manifest bodies (SEC-01 step 4). Record each malformed reference that was found in the backup
+       exceptions file (`BACKUP_EXCEPTIONS_FILE`, default `/etc/lite-docker-registry/backup-malformed-refs`; one
+       `{"repository": …, "manifest": …, "reference": …}` JSON object per line; see the header of `script/ops/backup.sh`
+       and OPS-05 plan 4.3 and Q7), or `backup.sh` keeps failing.
     2. Read-only, can run now: recompute the digest of every stored blob and list mismatches (INT-09 step 3).
-    3. After a backup (B18): clean up. For SEC-01 hits, remove whole manifests, not just blob rows, and never delete
-       the file at the path a malformed digest points to (SEC-01 step 5).
+    3. **Only after upgrading to 3.0.0 or later** (`docs/INSTALL.md` → Upgrading → From 2.x to 3.0.0) and after a
+       backup (B18): clean up. On older code, GC deletes the file a malformed digest points to, even outside the storage
+       directory. For SEC-01 hits, remove whole manifests, not just blob rows, and never delete the file at the path a
+       malformed digest points to (SEC-01 step 5). Then remove the cleaned-up entries from the exceptions file.
   - **Acceptance:** both checks ran on the production data and their results are recorded · every hit is cleaned up.
-  - **Depends on:** B18 (cleanup only)
+  - **Depends on:** upgrade to 3.0.0 or later, B18 (cleanup only)
 
 ---
 
