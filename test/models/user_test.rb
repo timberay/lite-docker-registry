@@ -1,6 +1,8 @@
 require "test_helper"
 
 class UserTest < ActiveSupport::TestCase
+  include AdminEmailHelpers
+
   test "admin fixture has admin=true" do
     assert users(:admin).admin?
   end
@@ -97,5 +99,28 @@ class UserTest < ActiveSupport::TestCase
   test "admin? does not trim surrounding whitespace, like User.admin_email?" do
     Rails.configuration.x.registry.admin_email = " carol@timberay.com "
     refute users(:carol).admin?
+  end
+
+  test "admin? is false when users.email is stale after a sign-in with a taken email" do
+    tonny = users(:tonny)
+    sign_in_with_taken_email!(identities(:tonny_google), "carol@timberay.com")
+    assert_equal "tonny@timberay.com", tonny.reload.email
+    assert_equal "carol@timberay.com", tonny.primary_identity.email
+
+    Rails.configuration.x.registry.admin_email = "tonny@timberay.com"
+    refute tonny.admin?
+  end
+
+  test "admin? is false without a primary identity" do
+    user = User.create!(email: "nobody@timberay.com")
+    Rails.configuration.x.registry.admin_email = "nobody@timberay.com"
+    refute user.admin?
+  end
+
+  test "admin? is false for every account when two emails match the setting ignoring case" do
+    variant = create_case_variant_user!("CAROL@timberay.com")
+    Rails.configuration.x.registry.admin_email = "carol@timberay.com"
+    refute users(:carol).admin?
+    refute variant.admin?
   end
 end

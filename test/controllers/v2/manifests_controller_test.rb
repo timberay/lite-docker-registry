@@ -4,6 +4,7 @@ class V2::ManifestsControllerTest < ActionDispatch::IntegrationTest
   include RepositoryRaceHelpers
   include ManifestDeleteHelpers
   include TagDeleteHelpers
+  include AdminEmailHelpers
 
   def config_content
     @config_content ||= File.read(Rails.root.join("test/fixtures/configs/image_config.json"))
@@ -799,6 +800,32 @@ class V2::ManifestsControllerTest < ActionDispatch::IntegrationTest
     own_repo, own_digest = auth01_seeded_repo("auth01-pat-owner", owner: identities(:admin_google))
     delete "/v2/#{own_repo.name}/manifests/#{own_digest}", **admin_auth
     assert_response 202
+  end
+
+  test "PAT: no break-glass when the setting names a stale users.email" do
+    repo, digest = auth01_seeded_repo("auth01-pat-stale", owner: identities(:admin_google))
+    sign_in_with_taken_email!(identities(:tonny_google), "carol@timberay.com")
+    Rails.configuration.x.registry.admin_email = "tonny@timberay.com"
+
+    auth01_put(repo, pat_raw: TONNY_CLI_RAW, email: "tonny@timberay.com")
+    assert_response 403
+
+    delete "/v2/#{repo.name}/manifests/#{digest}",
+           headers: basic_auth_for(pat_raw: TONNY_CLI_RAW, email: "tonny@timberay.com")
+    assert_response 403
+  end
+
+  test "PAT: no break-glass when two accounts match the setting ignoring case" do
+    repo, digest = auth01_seeded_repo("auth01-pat-dup")
+    create_case_variant_user!("CAROL@timberay.com")
+    Rails.configuration.x.registry.admin_email = "carol@timberay.com"
+
+    auth01_put(repo, pat_raw: CAROL_CLI_RAW, email: "carol@timberay.com")
+    assert_response 403
+
+    delete "/v2/#{repo.name}/manifests/#{digest}",
+           headers: basic_auth_for(pat_raw: CAROL_CLI_RAW, email: "carol@timberay.com")
+    assert_response 403
   end
 
   test "DELETE /v2/:name/manifests/:ref records actor_identity_id" do

@@ -10,8 +10,21 @@ class User < ApplicationRecord
   # user's email with the current REGISTRY_ADMIN_EMAIL, so changing the setting
   # grants or revokes it without a new sign-in, existing PATs included.
   # The users.admin column is no longer read (ADR-0009).
+  #
+  # Fails closed when the match is not trustworthy:
+  # - the primary identity's verified email (the last signed-in address) must
+  #   match too, so a stale users.email left by Auth::LoginTracker#mirror_email!
+  #   never grants admin;
+  # - no one is admin when more than one account matches ignoring case, because
+  #   users.email uniqueness is case-sensitive.
+  # Only a matching user pays for the extra queries (identity load + count).
   def admin?
-    self.class.admin_email?(email)
+    return false unless self.class.admin_email?(email)
+    return false unless self.class.admin_email?(primary_identity&.email)
+
+    configured = Rails.configuration.x.registry.admin_email.to_s
+    # ASCII-only folding on both sides, matching casecmp in admin_email?.
+    User.where("LOWER(email) = ?", configured.downcase(:ascii)).count == 1
   end
 
   def self.admin_email?(email)

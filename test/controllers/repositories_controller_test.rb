@@ -1,6 +1,8 @@
 require "test_helper"
 
 class RepositoriesControllerTest < ActionDispatch::IntegrationTest
+  include AdminEmailHelpers
+
   setup do
     @repo = Repository.create!(name: "test-repo", description: "Test", maintainer: "Team A", owner_identity: identities(:tonny_google))
     @manifest = Manifest.create!(repository: @repo, digest: "sha256:abc", media_type: "application/vnd.docker.distribution.manifest.v2+json", payload: "{}", size: 100)
@@ -574,6 +576,30 @@ class RepositoriesControllerTest < ActionDispatch::IntegrationTest
 
     post "/testing/sign_in", params: { user_id: users(:admin).id }
     Rails.configuration.x.registry.admin_email = nil
+    delete "/repositories/#{repo.name}"
+
+    assert_redirected_to repository_path(repo.name)
+    assert Repository.exists?(name: repo.name)
+  end
+
+  test "web: no admin when the setting names a stale users.email" do
+    repo = Repository.create!(name: "auth01-stale-#{SecureRandom.hex(4)}", owner_identity: identities(:admin_google))
+    sign_in_with_taken_email!(identities(:tonny_google), "carol@timberay.com")
+
+    post "/testing/sign_in", params: { user_id: users(:tonny).id }
+    Rails.configuration.x.registry.admin_email = "tonny@timberay.com"
+    delete "/repositories/#{repo.name}"
+
+    assert_redirected_to repository_path(repo.name)
+    assert Repository.exists?(name: repo.name)
+  end
+
+  test "web: no admin when two accounts match the setting ignoring case" do
+    repo = Repository.create!(name: "auth01-dup-#{SecureRandom.hex(4)}", owner_identity: identities(:tonny_google))
+    create_case_variant_user!("CAROL@timberay.com")
+
+    post "/testing/sign_in", params: { user_id: users(:carol).id }
+    Rails.configuration.x.registry.admin_email = "carol@timberay.com"
     delete "/repositories/#{repo.name}"
 
     assert_redirected_to repository_path(repo.name)
