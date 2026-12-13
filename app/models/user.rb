@@ -12,15 +12,18 @@ class User < ApplicationRecord
   # The users.admin column is no longer read (ADR-0009).
   #
   # Fails closed when the match is not trustworthy:
-  # - the primary identity's verified email (the last signed-in address) must
-  #   match too, so a stale users.email left by Auth::LoginTracker#mirror_email!
-  #   never grants admin;
+  # - the user needs a primary identity, and every identity linked to the user
+  #   must carry the configured email. PATs authenticate as the user, so an
+  #   identity that moved to another address (leaving users.email stale, see
+  #   Auth::LoginTracker#mirror_email!) must not inherit admin through a newer
+  #   identity attached on the stale address;
   # - no one is admin when more than one account matches ignoring case, because
   #   users.email uniqueness is case-sensitive.
-  # Only a matching user pays for the extra queries (identity load + count).
+  # Only a matching user pays for the extra queries (identity emails + count).
   def admin?
     return false unless self.class.admin_email?(email)
-    return false unless self.class.admin_email?(primary_identity&.email)
+    return false if primary_identity_id.nil?
+    return false unless identities.pluck(:email).all? { |e| self.class.admin_email?(e) }
 
     configured = Rails.configuration.x.registry.admin_email.to_s
     # ASCII-only folding on both sides, matching casecmp in admin_email?.

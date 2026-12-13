@@ -123,4 +123,21 @@ class UserTest < ActiveSupport::TestCase
     refute users(:carol).admin?
     refute variant.admin?
   end
+
+  test "admin? is false when another identity of the user has a different email" do
+    tonny = users(:tonny)
+    sign_in_with_taken_email!(identities(:tonny_google), "carol@timberay.com")
+    identity_b = sign_in_new_identity!("tonny@timberay.com").primary_identity
+    assert_equal tonny, identity_b.user
+    assert_equal identity_b, tonny.reload.primary_identity
+
+    Rails.configuration.x.registry.admin_email = "tonny@timberay.com"
+    refute tonny.admin?
+  end
+
+  test "admin? stays true for an admin with several identities on the same email" do
+    sign_in_new_identity!("admin@timberay.com")
+    assert_equal 2, users(:admin).identities.count
+    assert users(:admin).reload.admin?
+  end
 end

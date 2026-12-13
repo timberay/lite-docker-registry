@@ -605,4 +605,17 @@ class RepositoriesControllerTest < ActionDispatch::IntegrationTest
     assert_redirected_to repository_path(repo.name)
     assert Repository.exists?(name: repo.name)
   end
+
+  test "web: no admin when another identity of the user has a different email" do
+    repo = Repository.create!(name: "auth01-multi-#{SecureRandom.hex(4)}", owner_identity: identities(:admin_google))
+    sign_in_with_taken_email!(identities(:tonny_google), "carol@timberay.com")
+    sign_in_new_identity!("tonny@timberay.com")
+
+    post "/testing/sign_in", params: { user_id: users(:tonny).id }
+    Rails.configuration.x.registry.admin_email = "tonny@timberay.com"
+    delete "/repositories/#{repo.name}"
+
+    assert_redirected_to repository_path(repo.name)
+    assert Repository.exists?(name: repo.name)
+  end
 end

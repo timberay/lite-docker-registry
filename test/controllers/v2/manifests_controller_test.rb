@@ -828,6 +828,21 @@ class V2::ManifestsControllerTest < ActionDispatch::IntegrationTest
     assert_response 403
   end
 
+  test "PAT: an old identity's PAT gets no break-glass after a new identity joins on the stale email" do
+    repo, digest = auth01_seeded_repo("auth01-pat-multi", owner: identities(:admin_google))
+    sign_in_with_taken_email!(identities(:tonny_google), "carol@timberay.com")
+    sign_in_new_identity!("tonny@timberay.com")
+    Rails.configuration.x.registry.admin_email = "tonny@timberay.com"
+
+    # TONNY_CLI_RAW belongs to the old identity (now carol@timberay.com).
+    auth01_put(repo, pat_raw: TONNY_CLI_RAW, email: "tonny@timberay.com")
+    assert_response 403
+
+    delete "/v2/#{repo.name}/manifests/#{digest}",
+           headers: basic_auth_for(pat_raw: TONNY_CLI_RAW, email: "tonny@timberay.com")
+    assert_response 403
+  end
+
   test "DELETE /v2/:name/manifests/:ref records actor_identity_id" do
     repo = Repository.create!(
       name: "authz-actid-#{SecureRandom.hex(4)}",
