@@ -531,4 +531,52 @@ class RepositoriesControllerTest < ActionDispatch::IntegrationTest
     # the authorization check, so a missing repo surfaces as 404 (not 401/403).
     assert_response :not_found
   end
+
+  # ---------------------------------------------------------------------------
+  # AUTH-01 / ADR-0009 — web break-glass follows the current REGISTRY_ADMIN_EMAIL
+  # on every request, without signing in again.
+  # ---------------------------------------------------------------------------
+
+  test "web: a signed-in user becomes admin when REGISTRY_ADMIN_EMAIL is set to them later" do
+    repo = Repository.create!(name: "auth01-grant-#{SecureRandom.hex(4)}", owner_identity: identities(:tonny_google))
+
+    post "/testing/sign_in", params: { user_id: users(:carol).id }
+    Rails.configuration.x.registry.admin_email = "carol@timberay.com"
+    delete "/repositories/#{repo.name}"
+
+    assert_redirected_to root_path
+    refute Repository.exists?(name: repo.name)
+  end
+
+  test "web: the previous admin loses write and delete when REGISTRY_ADMIN_EMAIL changes" do
+    repo = Repository.create!(
+      name: "auth01-revoke-#{SecureRandom.hex(4)}",
+      description: "Original",
+      owner_identity: identities(:tonny_google)
+    )
+
+    post "/testing/sign_in", params: { user_id: users(:admin).id }
+    Rails.configuration.x.registry.admin_email = "boss@timberay.com"
+
+    patch "/repositories/#{repo.name}", params: { repository: { description: "Hijacked" } }
+    assert_redirected_to repository_path(repo.name)
+    assert_match(/permission/, flash[:alert])
+    assert_equal "Original", repo.reload.description
+
+    delete "/repositories/#{repo.name}"
+    assert_redirected_to repository_path(repo.name)
+    assert_match(/permission/, flash[:alert])
+    assert Repository.exists?(name: repo.name)
+  end
+
+  test "web: no one is admin when REGISTRY_ADMIN_EMAIL is unset" do
+    repo = Repository.create!(name: "auth01-unset-#{SecureRandom.hex(4)}", owner_identity: identities(:tonny_google))
+
+    post "/testing/sign_in", params: { user_id: users(:admin).id }
+    Rails.configuration.x.registry.admin_email = nil
+    delete "/repositories/#{repo.name}"
+
+    assert_redirected_to repository_path(repo.name)
+    assert Repository.exists?(name: repo.name)
+  end
 end

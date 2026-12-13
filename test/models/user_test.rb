@@ -63,4 +63,39 @@ class UserTest < ActiveSupport::TestCase
       Rails.configuration.x.registry.admin_email = original
     end
   end
+
+  # AUTH-01 / ADR-0009: admin? compares the user's email with the current
+  # REGISTRY_ADMIN_EMAIL on every call; the stored users.admin column is ignored.
+  test "admin? is granted when REGISTRY_ADMIN_EMAIL later names the user" do
+    carol = users(:carol)
+    refute carol.read_attribute(:admin)
+    Rails.configuration.x.registry.admin_email = "carol@timberay.com"
+    assert carol.admin?
+  end
+
+  test "admin? is revoked from the previous admin when REGISTRY_ADMIN_EMAIL changes" do
+    previous = users(:admin)
+    assert previous.read_attribute(:admin)
+    Rails.configuration.x.registry.admin_email = "carol@timberay.com"
+    refute previous.admin?
+  end
+
+  test "admin? is false for everyone when REGISTRY_ADMIN_EMAIL is unset or blank" do
+    [ nil, "" ].each do |configured|
+      Rails.configuration.x.registry.admin_email = configured
+      refute users(:admin).admin?, "admin_email=#{configured.inspect}"
+      refute users(:carol).admin?, "admin_email=#{configured.inspect}"
+    end
+  end
+
+  test "admin? ignores case like User.admin_email?" do
+    Rails.configuration.x.registry.admin_email = "Carol@TimberAY.com"
+    assert users(:carol).admin?
+    refute users(:tonny).admin?
+  end
+
+  test "admin? does not trim surrounding whitespace, like User.admin_email?" do
+    Rails.configuration.x.registry.admin_email = " carol@timberay.com "
+    refute users(:carol).admin?
+  end
 end

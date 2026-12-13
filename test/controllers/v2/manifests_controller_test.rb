@@ -723,6 +723,84 @@ class V2::ManifestsControllerTest < ActionDispatch::IntegrationTest
     assert_response 202
   end
 
+  # AUTH-01 / ADR-0009 — PAT break-glass follows the current REGISTRY_ADMIN_EMAIL
+  # on every request, so an existing PAT gains or loses it without a new sign-in.
+  # Owner and member permissions are judged as before.
+  def auth01_put(repo, pat_raw:, email:)
+    put "/v2/#{repo.name}/manifests/v1",
+        params: @manifest_payload,
+        headers: { "CONTENT_TYPE" => "application/vnd.docker.distribution.manifest.v2+json" }
+              .merge(basic_auth_for(pat_raw: pat_raw, email: email))
+  end
+
+  def auth01_seeded_repo(prefix, owner: identities(:tonny_google))
+    repo = Repository.create!(name: "#{prefix}-#{SecureRandom.hex(4)}", owner_identity: owner)
+    owner_auth = owner == identities(:admin_google) ? { pat_raw: ADMIN_CLI_RAW, email: "admin@timberay.com" } : { pat_raw: TONNY_CLI_RAW, email: "tonny@timberay.com" }
+    auth01_put(repo, **owner_auth)
+    assert_response 201
+    [ repo, response.headers["Docker-Content-Digest"] ]
+  end
+
+  test "PAT: a user named by REGISTRY_ADMIN_EMAIL later gets break-glass on an existing PAT" do
+    repo, digest = auth01_seeded_repo("auth01-pat-grant")
+    Rails.configuration.x.registry.admin_email = "carol@timberay.com"
+
+    auth01_put(repo, pat_raw: CAROL_CLI_RAW, email: "carol@timberay.com")
+    assert_response 201
+
+    delete "/v2/#{repo.name}/manifests/#{digest}",
+           headers: basic_auth_for(pat_raw: CAROL_CLI_RAW, email: "carol@timberay.com")
+    assert_response 202
+  end
+
+  test "PAT: the previous admin's existing PAT loses break-glass when REGISTRY_ADMIN_EMAIL changes" do
+    repo, digest = auth01_seeded_repo("auth01-pat-revoke")
+    Rails.configuration.x.registry.admin_email = "boss@timberay.com"
+
+    auth01_put(repo, pat_raw: ADMIN_CLI_RAW, email: "admin@timberay.com")
+    assert_response 403
+
+    delete "/v2/#{repo.name}/manifests/#{digest}",
+           headers: basic_auth_for(pat_raw: ADMIN_CLI_RAW, email: "admin@timberay.com")
+    assert_response 403
+  end
+
+  test "PAT: no break-glass when REGISTRY_ADMIN_EMAIL is unset" do
+    repo, digest = auth01_seeded_repo("auth01-pat-unset")
+    Rails.configuration.x.registry.admin_email = nil
+
+    auth01_put(repo, pat_raw: ADMIN_CLI_RAW, email: "admin@timberay.com")
+    assert_response 403
+
+    delete "/v2/#{repo.name}/manifests/#{digest}",
+           headers: basic_auth_for(pat_raw: ADMIN_CLI_RAW, email: "admin@timberay.com")
+    assert_response 403
+  end
+
+  test "PAT: the previous admin keeps owner and member permissions after revocation" do
+    Rails.configuration.x.registry.admin_email = "boss@timberay.com"
+    admin_auth = { headers: basic_auth_for(pat_raw: ADMIN_CLI_RAW, email: "admin@timberay.com") }
+
+    # writer member: write allowed, delete denied
+    writer_repo, writer_digest = auth01_seeded_repo("auth01-pat-writer")
+    writer_repo.repository_members.create!(identity: identities(:admin_google), role: "writer")
+    auth01_put(writer_repo, pat_raw: ADMIN_CLI_RAW, email: "admin@timberay.com")
+    assert_response 201
+    delete "/v2/#{writer_repo.name}/manifests/#{writer_digest}", **admin_auth
+    assert_response 403
+
+    # admin member: delete allowed
+    member_repo, member_digest = auth01_seeded_repo("auth01-pat-member")
+    member_repo.repository_members.create!(identity: identities(:admin_google), role: "admin")
+    delete "/v2/#{member_repo.name}/manifests/#{member_digest}", **admin_auth
+    assert_response 202
+
+    # owner: delete allowed
+    own_repo, own_digest = auth01_seeded_repo("auth01-pat-owner", owner: identities(:admin_google))
+    delete "/v2/#{own_repo.name}/manifests/#{own_digest}", **admin_auth
+    assert_response 202
+  end
+
   test "DELETE /v2/:name/manifests/:ref records actor_identity_id" do
     repo = Repository.create!(
       name: "authz-actid-#{SecureRandom.hex(4)}",
