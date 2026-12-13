@@ -7,10 +7,9 @@ Testing strategy, security standards, code quality, accessibility, and performan
 ### Framework
 
 - **Unit/Integration**: Minitest (Rails 8 default)
-- **System tests**: Capybara + `selenium-webdriver` (headless Chrome via `ApplicationSystemTestCase`)
-- **HTTP stubbing**: `webmock` — registered in `test/test_helper.rb`; disable real HTTP in adapter tests
-- **Controller test helpers**: `rails-controller-testing` re-enables `assigns(...)` / `assert_template` for legacy-style assertions
-- **External-app E2E**: `playwright-ruby-client` for scraper/black-box flows (see [TOOLS.md → E2E / Browser Automation](TOOLS.md#e2e--browser-automation))
+- **Component tests**: `ViewComponent::TestCase` with Capybara matchers (`test/components/`)
+- **HTTP stubbing**: `webmock` — `test/test_helper.rb` blocks real HTTP except localhost
+- **E2E**: Node-based Playwright in `e2e/`; there is no `test/system/` suite (see [TOOLS.md → E2E / Browser Automation](TOOLS.md#e2e--browser-automation))
 - **Performance**: No load-testing tool currently in the stack — add one (and document here) before publishing performance budgets
 
 ### Test Pyramid (maintain this ratio)
@@ -49,7 +48,7 @@ params.permit(:sort_by, :page)
 params.fetch(:page, 1)
 ```
 
-Do not introduce new `params.require(...).permit(...)` chains — see [STACK.md → Rails 8 — Do NOT Use](STACK.md#rails-8--do-not-use-removeddeprecated).
+Do not introduce new `params.require(...).permit(...)` chains.
 
 ### ReDoS Prevention
 
@@ -63,7 +62,7 @@ Do not introduce new `params.require(...).permit(...)` chains — see [STACK.md 
 
 ### Rate Limiting
 
-Use `Rack::Attack` (`config/initializers/rack_attack.rb`) for any new rate-limited endpoint. The auth throttle is documented in [STACK.md → Authentication](STACK.md#authentication); do not redocument it here.
+Use `Rack::Attack` (`config/initializers/rack_attack.rb`) for any new rate-limited endpoint. The auth and V2 write throttles are defined there; do not redocument them here.
 
 ### Credentials
 
@@ -78,16 +77,12 @@ Always display text labels alongside emoji statuses (e.g., "Red circle Not recom
 
 ### Keyboard Navigation
 
-Ensure all interactive elements (buttons, form inputs, links) are reachable via Tab key. Checklist question answers must be selectable via keyboard.
+Ensure all interactive elements (buttons, form inputs, links) are reachable via Tab key.
 
 ### Form Inputs
 
 - NUMBER fields must use `inputmode="numeric"` for mobile keyboard optimization
-- Display unit suffix (%, won, year) adjacent to input
-
-### Tooltips
-
-Legal/auction terminology should have inline `help_text` tooltips, accessible via hover (desktop) and tap (mobile).
+- Display the unit adjacent to the input
 
 ### Color Independence
 
@@ -99,13 +94,13 @@ Mobile-first approach using TailwindCSS breakpoints. Ensure touch targets are at
 
 ### Automated Accessibility Checks
 
-`axe-core-capybara` is wired into system tests via `ApplicationSystemTestCase`; the baseline suite at `test/system/a11y_baseline_test.rb` runs axe on critical pages. Add new pages to that test (or write a focused axe assertion) when introducing UI that materially changes structure.
+The repository has no automated accessibility check. When a UI change materially changes structure, check keyboard access and labels by hand.
 
 ## Performance Guidelines
 
 ### Fragment Caching
 
-Cache a fragment when **all three** are true: it renders on a hot path (search results, property list, manual page), its underlying data changes less often than once per request, and re-rendering measurably costs >50ms in dev. Use Solid Cache as the backend (configured in `config/cache.yml`). Add a Rails fragment cache key tied to the model's `updated_at` so invalidation is automatic.
+Cache a fragment when **all three** are true: it renders on a hot path (e.g. the repository list), its underlying data changes less often than once per request, and re-rendering measurably costs >50ms in dev. Use Solid Cache as the backend (configured in `config/cache.yml`). Add a Rails fragment cache key tied to the model's `updated_at` so invalidation is automatic.
 
 ### Prevent N+1 Queries
 
@@ -114,7 +109,7 @@ Cache a fragment when **all three** are true: it renders on a hot path (search r
 
 ### Off-request Work for Heavy External Calls
 
-Move slow third-party calls (LLM analysis, court-auction scraping, PDF processing) off the request path via Solid Queue jobs. The user should see a Turbo-Stream/poll update when the job finishes — never block the request.
+Move slow third-party calls off the request path via Solid Queue jobs. The user should see a Turbo-Stream/poll update when the job finishes — never block the request.
 
 ### Database Indexing
 
@@ -166,15 +161,12 @@ For diagnosis workflow, follow the `systematic-debugging` skill.
 
 ## Pre-commit Failure Recovery
 
-This project enforces commit gates via Claude Code `PreToolUse` hooks (`.claude/settings.json`). Every `git commit*` invocation runs, in order:
+Commit-time checks come from `.pre-commit-config.yaml` (register once per clone with `pre-commit install`): file hygiene, secret detection, and `bin/rubocop` on staged Ruby files ([ADR-0001](../decisions/ADR-0001-quality-gates-owned-by-precommit.md), [ADR-0002](../decisions/ADR-0002-precommit-credentials-and-rubocop-gating.md)). Tests do not run at commit time; run `bin/ci` before push.
 
-1. `bin/rails test` — full Minitest suite (timeout 120s)
-2. `bin/rubocop --format quiet` — style check (timeout 60s)
+If a hook fails, **fix it yourself and retry — do not stop and ask the user.**
 
-If either fails, the hook denies the commit and surfaces the output. **Fix it yourself and retry — do not stop and ask the user.**
-
+- **File hygiene hook changed a file**: re-stage and re-commit.
 - **Rubocop violation**: `bin/rubocop -a` to auto-fix, manually resolve any remainder, re-stage, re-commit.
-- **Test failure**: Diagnose the failing test, fix the code, verify locally with `bin/rails test`, re-commit.
-- **Multiple issues**: Fix rubocop first (cheap), then tests, then re-commit.
+- **Test failure in `bin/ci`**: Diagnose the failing test, fix the code, verify locally with `bin/rails test`, commit the fix.
 
-There is also a `PostToolUse` hook on `Write|Edit` that runs `bin/rubocop` on the touched `.rb` file — surface fixes immediately rather than batching them at commit time.
+There is also a `PostToolUse` hook on `Write|Edit` in `.claude/settings.json` that runs `bin/rubocop` on the touched `.rb` file — surface fixes immediately rather than batching them at commit time.

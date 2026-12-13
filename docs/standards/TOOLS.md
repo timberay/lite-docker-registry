@@ -18,7 +18,7 @@ bin/rails console            # Rails console
 bin/rails db:prepare              # Create + migrate (idempotent — safe default)
 bin/rails db:migrate              # Run pending migrations
 bin/rails db:rollback             # Rollback last migration
-bin/rails db:seed                 # Run db/seeds.rb (idempotent — uses find_or_create_by!)
+bin/rails db:seed                 # Run db/seeds.rb (keep it idempotent; no records yet)
 bin/rails db:seed:replant         # Truncate + reseed (used by bin/ci to verify seed correctness)
 bin/rails db:reset                # DROP + recreate + migrate + seed — destroys data; dev only
 ```
@@ -50,11 +50,14 @@ bin/rails test test/models/foo_test.rb:42   # Single test by line
 
 ### E2E / Browser Automation
 
-The project uses **`playwright-ruby-client`** (in Gemfile) — Playwright driven from inside the Rails process. The court auction scraper (`app/adapters/court_auction/browser_client.rb`) is the canonical user. It shares fixtures, models, and configuration with the rest of the app.
+E2E tests use the Node-based Playwright runner (`@playwright/test` in `package.json`, specs in `e2e/`, settings in `playwright.config.js`):
 
-There is no Node.js setup (no `package.json`, no `npm`). Do not introduce a Node-based Playwright runner without first updating [STACK.md](STACK.md) — importmap-rails is the only JS toolchain in this repo.
+```bash
+npm install
+npx playwright test          # or: npm run test:e2e
+```
 
-System tests (`test/system/`) drive Capybara via headless Chrome through `selenium-webdriver`; they are not Playwright. See [QUALITY.md → Testing Strategy](QUALITY.md#testing-strategy) for which tool fits which scenario.
+The config runs `bin/prepare-e2e` and starts the Rails server with `USE_MOCK_REGISTRY=true`, which mounts the test-only `POST /testing/sign_in` in development. Node is used only for E2E; application JavaScript is served through importmap-rails. There is no `test/system/` suite.
 
 ### CI Pipeline
 
@@ -62,7 +65,7 @@ System tests (`test/system/`) drive Capybara via headless Chrome through `seleni
 bin/ci    # Runs the steps defined in config/ci.rb
 ```
 
-Pipeline steps (see `config/ci.rb`): `bin/setup --skip-server` → `bin/rubocop` → `shellcheck script/ops/*.sh` → `bin/bundler-audit` → `bin/importmap audit` → `bin/brakeman` → `bin/rails test` → `RAILS_ENV=test bin/rails db:seed:replant`. System tests (`bin/rails test:system`) are commented out — enable when system test suite is stabilized.
+Pipeline steps (see `config/ci.rb`): `bin/setup --skip-server` → `bin/rubocop` → `shellcheck script/ops/*.sh` → `bin/bundler-audit` → `bin/importmap audit` → `bin/brakeman` → `bin/rails test` → `RAILS_ENV=test bin/rails db:seed:replant`.
 
 ### Assets & Dependencies
 
@@ -71,10 +74,9 @@ bin/rails assets:precompile  # Build production assets
 bin/importmap pin <package>  # Add JS dependency via importmap
 ```
 
-### Cache & Background Jobs
+### Background Jobs
 
 ```bash
-bin/rails solid_cache:clear  # Clear Solid Cache
 bin/jobs                     # Start Solid Queue worker (Rails 8 default)
 ```
 
@@ -90,20 +92,12 @@ The single-host distribution is `docker-compose.yml` + `install.sh` (Rails app +
 
 ## Environment Configuration
 
-```bash
-# .env (development defaults — use credentials for secrets)
-RAILS_ENV=development
-USE_MOCK=true                # Forces all adapters to return mock responses (no network)
-LLM_PROVIDER=anthropic       # anthropic|openai|gemini|ollama|openrouter (when USE_MOCK=false)
-```
-
-`dotenv` is loaded in development/test only. Production reads env from Kamal `env:` blocks or Rails credentials.
+The app reads plain environment variables; development runs without setting any. It does not load `.env` in development or test: `.env` (template: `.env.example`) belongs to the Docker Compose install. Kamal deployments set variables in the `env:` block of `config/deploy.yml`. See [README → Configuration](../../README.md#configuration).
 
 ### Credentials Management
 
 ```bash
-rails credentials:edit --environment development
-rails credentials:edit --environment production
+bin/rails credentials:edit   # config/credentials.yml.enc, shared by all environments
 ```
 
 - Never commit sensitive information to `.env`
