@@ -106,8 +106,8 @@ cp .env.example .env     # set REGISTRY_HOST and REGISTRY_ADMIN_EMAIL
 ./install.sh             # checks Docker, validates config, builds, boots, smoke-tests /up and /v2/
 ```
 
-`install.sh` is idempotent and prints the go-live steps (DNS, Google OAuth, and
-the admin's first sign-in — which must happen **before** the first push). See
+`install.sh` is idempotent and prints the go-live steps (DNS, Google OAuth,
+sign-in and a Personal Access Token). See
 **[docs/INSTALL.md](docs/INSTALL.md)** for the full guide: backup, internal CA,
 troubleshooting, and the optional host backup and alert tools (`script/ops`,
 not yet verified on a production server). For multi-server / zero-downtime deploys, use Kamal — see

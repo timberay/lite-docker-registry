@@ -148,9 +148,8 @@ ${c_bld}Before the first docker push — do these in order:${c_off}
        https://${registry_host}/auth/google_oauth2/callback
      and JavaScript origin  https://${registry_host} . Put client_id/secret in
      Rails credentials under google_oauth: (see docs/INSTALL.md).
-  3. ${c_yel}Admin first sign-in (ORDERING TRAP):${c_off} have ${admin_email} open
-     https://${registry_host}/sign_in and sign in with Google ${c_bld}before${c_off} any push.
-     A push to a fresh repo before this 500s.
+  3. Sign in: have ${admin_email} open
+     https://${registry_host}/sign_in and sign in with Google.
   4. Create a Personal Access Token at https://${registry_host}/settings/tokens
      then:  docker login ${registry_host} -u ${admin_email} -p <oprk_token>
 

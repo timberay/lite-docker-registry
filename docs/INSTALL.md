@@ -43,7 +43,7 @@ time; `./install.sh --down` stops the stack but keeps your data volume.
 |---|---|---|
 | `RAILS_MASTER_KEY` | yes | Auto-filled from `config/master.key`; set by hand only if absent. |
 | `REGISTRY_HOST` | yes | Registry FQDN, no scheme (e.g. `registry.example.com`). Used in every docker command and for the TLS cert. |
-| `REGISTRY_ADMIN_EMAIL` | yes | Google account that owns auto-created repos / break-glass admin. Admin is checked against this value on every request, so changing it moves admin rights without a new sign-in once the container is recreated with `docker compose up -d` or `./install.sh --no-build` (`docker compose restart` keeps the old value). No one is admin if that account also has an identity on another address, has no primary identity, or another account has the same email in different case ([ADR-0009](decisions/ADR-0009-admin-follows-registry-admin-email-on-every-check.md)). See the ordering trap below. |
+| `REGISTRY_ADMIN_EMAIL` | yes | Google account of the break-glass admin. Admin is checked against this value on every request, so changing it moves admin rights without a new sign-in once the container is recreated with `docker compose up -d` or `./install.sh --no-build` (`docker compose restart` keeps the old value). No one is admin if that account also has an identity on another address, has no primary identity, or another account has the same email in different case ([ADR-0009](decisions/ADR-0009-admin-follows-registry-admin-email-on-every-check.md)). |
 | `RAILS_ASSUME_SSL` / `RAILS_FORCE_SSL` | yes (Caddy) | Keep both `true` behind Caddy. Both `false` only for plain-HTTP-no-proxy. |
 | `REGISTRY_ALLOWED_EMAIL_DOMAINS` | no | Comma-separated sign-up allowlist. Empty = any Google-verified email. |
 | `REGISTRY_ANONYMOUS_PULL` | no | `true` (default) allows reads (catalog, tags, manifests, blobs) without a token and Web UI browsing without sign-in; `false` requires a PAT and a sign-in to browse. `GET /v2/` always answers `401` without credentials, so Docker with the legacy image store must `docker login` even to pull. |
@@ -64,11 +64,10 @@ The installer can't do these for you, and **order matters**:
    Put the client id/secret into Rails credentials (`bin/rails credentials:edit`,
    under `google_oauth:`) — done once by the developer who holds the master key;
    a mismatched redirect URI gives `redirect_uri_mismatch`.
-3. **⚠️ Admin first sign-in (ordering trap).** Have `REGISTRY_ADMIN_EMAIL` open
-   `https://<REGISTRY_HOST>/sign_in` and sign in with Google **before any
-   `docker push`**. The first push to a new repo assigns ownership to that user;
-   if they haven't signed in yet, the push fails. This is the single most common
-   first-deploy mistake.
+3. **Sign in.** Have `REGISTRY_ADMIN_EMAIL` open
+   `https://<REGISTRY_HOST>/sign_in` and sign in with Google. The admin does not
+   have to sign in before anyone pushes: the first push to a new repository makes
+   the pusher its owner.
 4. **Create a token and log in.** At `https://<REGISTRY_HOST>/settings/tokens`
    create a Personal Access Token (`oprk_…`), then from any client:
 
@@ -309,6 +308,5 @@ or point `tls` at your corporate certificate:
 |---|---|
 | `docker login` → `http: server gave HTTP response to HTTPS client` | TLS not up yet (cert still issuing) or `REGISTRY_HOST` ≠ the cert's name. |
 | Cert never issues | DNS not pointing here, or 80/443 blocked (ACME HTTP-01 needs 80). |
-| First push → 500 | Admin hasn't completed Google sign-in yet (step 3). |
 | Every login fails | `RAILS_MASTER_KEY` wrong/empty, or `google_oauth` not in credentials / redirect URI mismatch. |
 | `app` unhealthy | `docker compose logs app` — usually a bad master key or a full disk. |

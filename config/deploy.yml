@@ -53,7 +53,7 @@ env:
     # env.clear (secrets stay under env.secret). Read by config/application.rb
     # and config/initializers/registry.rb:
     #   REGISTRY_HOST                 - host shown in the UI's docker login/pull/push commands
-    #   REGISTRY_ADMIN_EMAIL          - admin / break-glass identity (also required by migrations)
+    #   REGISTRY_ADMIN_EMAIL          - break-glass admin (migrations read it only to give ownerless repositories an owner)
     #   REGISTRY_ALLOWED_EMAIL_DOMAINS- comma-separated OAuth sign-up allowlist (empty = any verified email)
     REGISTRY_HOST: registry.timberay.com
     REGISTRY_ADMIN_EMAIL: admin@timberay.com
