@@ -18,9 +18,8 @@
 - The remaining work is **configuration, secrets, a handful of go-live decisions, and a few small code
   hardening fixes** (idempotency / write-amplification / graceful errors) — not feature work.
 - **Blocker count: 18.** Plus 4 go-live decisions that gate the blockers, ~24 high-priority items, and
-  ~12 medium/low items. The single most dangerous trap is the **first-push admin-bootstrap ordering**
-  (set `REGISTRY_ADMIN_EMAIL` only *after* that user has signed in via Google) and **TLS** (Docker refuses
-  Basic-auth over plain HTTP to a remote host).
+  ~12 medium/low items. The most dangerous trap is **TLS** (Docker refuses Basic-auth over plain HTTP to a
+  remote host). The former first-push admin-ordering trap no longer exists (B13, ADR-0009).
 - 🚨 **SECURITY INCIDENT (CRITICAL, do B0 first).** The GitHub source repo is now PUBLIC
   (`timberay/lite-docker-registry`; formerly `timberay/open-repo`, itself renamed 2026-05-31) **and `config/master.key` is exposed in git history**
   (committed in `8384a4f`, untracked later in `4cb4319` — but history is permanent). The exposed key
@@ -65,7 +64,8 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
   - **Sink decided (2026-12-11, owner; OPS-05 Q8):** self-collection — one structured log line per unhandled exception
     (`Rails.error.subscribe`) plus a host script that counts them and alerts through the shared messenger webhook. This
     supersedes the Sentry recommendation above; no DSN is needed. Log retention is still open. H8, H9, H25, M1, the
-    `SENTRY_DSN` row, the error-sink account line and go-live step 10 still assume Sentry and are left for DOC-04.
+    `SENTRY_DSN` row, the error-sink account line and go-live step 10 assumed Sentry; each was annotated or rewritten on
+    2026-12-13 (DOC-04).
     See `docs/research/2026-12-11-ops-05-backup-monitoring-plan.md` §6.3 and §7.
 - [ ] **D5 — Expected max image/layer size.** Drives whether `MAX_REQUEST_BODY` (and any Nginx body cap) must be lifted.
 - [ ] **D6 — Container image registry** (where Kamal stores the *built app image* — SEPARATE from the registry this app *is*):
@@ -203,6 +203,9 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
   - **Depends on:** B4
 
 - [ ] **B6. Set `REGISTRY_HOST` in `env.clear` to the real `host[:port]` (drives every `/help` docker command)**
+  - **Progress (2026-12-13, DOC-04):** `config/deploy.yml` `env.clear` now sets
+    `REGISTRY_HOST: registry.timberay.com`. `kamal env push` does not exist in Kamal 2; apply env changes with
+    `kamal deploy`. Open: confirm that value is the real FQDN and run the production checks below.
   - **Type:** config
   - **Files:** `config/deploy.yml:47-50` (env.clear), `config/application.rb:49`, `app/views/help/show.html.erb`, `app/helpers/repositories_helper.rb`
   - **Why:** `config.registry_host` defaults to `localhost:3000` (`config/application.rb:49`). It is interpolated into every
@@ -290,6 +293,10 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
   - **Depends on:** D1=A, B10
 
 - [ ] **B10. Enable `config.assume_ssl` (both options) and `config.force_ssl` with `/up` redirect exclusion**
+  - **Progress (2026-12-13, DOC-04):** `production.rb` now reads `config.assume_ssl` /
+    `config.force_ssl` from `RAILS_ASSUME_SSL` / `RAILS_FORCE_SSL` and already excludes `/up` from the redirect, so
+    steps 1-3 (uncommenting lines) no longer apply. The Compose path sets both in `.env`. Open: add both as `true`
+    under `env.clear` in `config/deploy.yml` for Kamal, and run the HTTPS acceptance checks.
   - **Type:** config
   - **Files:** `config/environments/production.rb:28,31,34`
   - **Why:** Both are commented (`production.rb:28` assume_ssl, `:31` force_ssl, `:34` ssl_options). With TLS terminated upstream,
@@ -339,6 +346,10 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
   - **Depends on:** D1=B, B10
 
 - [ ] **B12. End-to-end TLS auth acceptance: 401+`WWW-Authenticate` over HTTPS, docker login, push, pull**
+  - **Progress (2026-12-13, DOC-04):** `GET /v2/` now answers 401 to a request without credentials
+    whatever `REGISTRY_ANONYMOUS_PULL` says (ADR-0004), so the 401 and `Login Succeeded` criteria no longer depend on
+    D3. Step 1 assumes the old admin ordering: any signed-in account with a PAT can run these checks (B13).
+    Open: the checks against the live host.
   - **Type:** ops
   - **Files:** `app/controllers/v2/base_controller.rb:61`, `test/integration/docker_cli_test.sh`
   - **Why:** This is the actual goal. The `WWW-Authenticate: Basic realm="Registry"` challenge (`base_controller.rb:61`) is only
@@ -356,6 +367,11 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
   - **Depends on:** B9 or B11, B10, B6, B13
 
 - [ ] **B13. Bootstrap the first-push admin: set `REGISTRY_ADMIN_EMAIL` and pre-create that OAuth user (ORDERING TRAP)**
+  - **Progress (2026-12-13, DOC-04):** the ordering trap is gone. The first push to a new repository
+    makes the pusher its owner and looks up no admin (`test/integration/manifest_first_push_test.rb`), and admin is
+    compared with `REGISTRY_ADMIN_EMAIL` on every check (ADR-0009), so the variable can be set before or after that
+    user signs in. Ignore step 2's ordering rule and step 3 (`kamal env push` does not exist in Kamal 2; use
+    `kamal deploy`). Open: set the real address and have that account sign in once so it holds admin.
   - **Type:** config + ops
   - **Files:** `config/deploy.yml` env.clear, `config/initializers/registry.rb:2`, `app/services/manifest_processor.rb:18-20`, `db/seeds.rb` (empty)
   - **Why:** `manifest_processor.rb:18-20` runs `User.find_by!(email: REGISTRY_ADMIN_EMAIL).primary_identity` inside
@@ -372,7 +388,11 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
     prints a non-nil id · a first `docker push <REGISTRY_DNS_NAME>/myapp:latest` returns 201/200 (not 500) and `Repository.find_by(name: 'myapp')` exists.
   - **Depends on:** B4 (OAuth must decrypt), B12 (push must work over TLS)
 
-- [ ] **B14. CODE: Graceful error for first-push admin bootstrap (`RecordNotFound`→500) + nil `primary_identity` guard**
+- [x] **B14. CODE: Graceful error for first-push admin bootstrap (`RecordNotFound`→500) + nil `primary_identity` guard**
+  - **Closed (2026-12-13, DOC-04):** no longer applicable. The owner lookup this item hardened was removed: the first
+    pusher owns a new repository (`app/services/manifest_processor.rb`,
+    `test/services/manifest_processor_test.rb` "no admin lookup", `test/integration/manifest_first_push_test.rb`).
+    No `AdminBootstrapMissing` error is needed.
   - **Type:** code
   - **Files:** `app/services/manifest_processor.rb:18-21`, `app/errors/registry.rb`, `app/controllers/v2/base_controller.rb`, `test/services/manifest_processor_test.rb:282`
   - **Why:** `manifest_processor.rb:18-21` does `User.find_by!(email: admin_email).primary_identity` inside `find_or_create_by!`. On a
@@ -408,6 +428,8 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
   - **Depends on:** B3, B2, B4
 
 - [ ] **B16. Verify first-boot migrations run AND seed/confirm admin so the first push does not 500**
+  - **Progress (2026-12-13, DOC-04):** the admin does not have to exist before the first push (B13),
+    so "seed/confirm admin" and "the admin must already exist" no longer apply. Open: the migration checks.
   - **Type:** ops
   - **Files:** `bin/docker-entrypoint:4`, `Dockerfile:77`, `config/database.yml:25-40`, `db/seeds.rb`, `app/services/manifest_processor.rb:18-20`
   - **Why:** First boot must create+migrate FOUR SQLite DBs (primary/cache/queue/cable). `bin/docker-entrypoint:4` runs
@@ -448,6 +470,12 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
   - **Depends on:** B12, B19
 
 - [ ] **B18. Implement a real off-server backup of the volume + a standalone restore drill (incl. master.key co-restore)**
+  - **Progress (2026-12-13, DOC-04):** the premise "NOTHING implements backup" is outdated:
+    `script/ops` has `backup.sh` (restic; `VACUUM INTO` copies of the 4 DBs, then a check that every referenced blob
+    is in the snapshot), `restore_drill.sh` (also checks blob content) and systemd timers, which replace steps 5-6.
+    These passed local rehearsals only. H13 is a precondition of this item, despite H13's own `Depends on: B18`.
+    Open: the production steps in `docs/research/2026-12-11-ops-05-backup-monitoring-plan.md` and a real restore
+    drill.
   - **Type:** ops
   - **Files:** `config/deploy.yml:70`, `lib/tasks/`, `bin/`, `config/recurring.yml`, `.kamal/secrets`
   - **Why:** `config/deploy.yml:70` literally says "Recommended to change this to a mounted volume path that is backed up off
@@ -509,6 +537,9 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
   - **Depends on:** B3, D2
 
 - [ ] **H3. Add disk-capacity monitoring/alerting + write backpressure before the volume fills**
+  - **Progress (2026-12-13, DOC-04):** `script/ops/disk_monitor.sh` alerts on volume usage and free
+    space from the host (`DISK_WARN_PCT` / `DISK_CRIT_PCT`, defaults 80 / 90). Open: install it on the server, and
+    the 507 upload backpressure is not implemented.
   - **Type:** ops/code
   - **Files:** `app/controllers/v2/blob_uploads_controller.rb`, `config/recurring.yml`, `config/deploy.yml`
   - **Why:** Zero disk monitoring. Because blobs + all 4 SQLite DBs share one volume, hitting 100% does not cleanly 507 — it causes
@@ -526,7 +557,10 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
     emits a warning when crossing the threshold (lower `DISK_WARN_PCT` to verify) · unit test: `#create` returns 507 when free < `DISK_MIN_FREE_BYTES` (stub the free-space check).
   - **Depends on:** D4
 
-- [ ] **H4. CODE: Fix re-push reference-count leak in `ManifestProcessor#create_layers!` (blobs become un-GC-able)**
+- [x] **H4. CODE: Fix re-push reference-count leak in `ManifestProcessor#create_layers!` (blobs become un-GC-able)**
+  - **Closed (2026-12-13, DOC-04):** ✅ `create_layers!` releases the old references before rebuilding them ·
+    ✅ `manifest_processor_test.rb` "does not double-count blob references on manifest re-push" ·
+    ✅ `cleanup_orphaned_blobs_job_test.rb` covers orphan-manifest removal, decrement and blob GC.
   - **Type:** code
   - **Files:** `app/services/manifest_processor.rb:91-102`, `app/models/layer.rb`, `app/jobs/cleanup_orphaned_blobs_job.rb`
   - **Why:** `create_layers!` (`manifest_processor.rb:92-101`) does `manifest.layers.destroy_all` then per layer
@@ -550,7 +584,8 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
 - [ ] **H5. CODE: Reap stale `blob_uploads` DB rows together with the tmp upload bytes (orphan row leak)**
   - **Progress (2026-12-08):** ✅ code + tests merged (PR #73): a session idle for 24 hours (`BlobStore::UPLOAD_TTL`; last
     chunk's `data` mtime, else `startedat`) loses its directory and row together, and a fresh session keeps both. The threshold
-    is now 24 hours, not 1 hour. Open: the production check below.
+    is now 24 hours, not 1 hour. Do not follow step 2 (reap by the row's `created_at`): it would delete uploads still in
+    progress. Open: the production check below.
   - **Type:** code
   - **Files:** `app/services/blob_store.rb:90-108`, `app/jobs/cleanup_orphaned_blobs_job.rb`, `app/models/blob_upload.rb`, `test/jobs/cleanup_orphaned_blobs_job_test.rb:177-198`
   - **Why:** An upload is two-sided: `handle_start_upload` (`blob_uploads_controller.rb:96-99`) creates BOTH a `blob_uploads` DB row
@@ -615,6 +650,9 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
   - **Depends on:** —
 
 - [ ] **H8. Implement the error reporter (Sentry) + always-on lograge structured request logs**
+  - **Progress (2026-12-13, DOC-04):** one `"event":"app_error"` JSON line per unhandled exception
+    is implemented (`config/initializers/error_log.rb`, `test/initializers/error_log_test.rb`) and
+    `script/ops/error_watch.sh` alerts on it. Open: lograge request logs are not implemented.
   - **Superseded in part (2026-12-11):** D4 chose self-collection (OPS-05 Q8), so the Sentry steps below no longer apply.
   - **Type:** code/config
   - **Files:** `Gemfile`, `Gemfile.lock`, `config/initializers/sentry.rb`, `config/environments/production.rb:36-41`, `config/deploy.yml`, `.kamal/secrets`
@@ -644,6 +682,8 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
   - **Depends on:** D4
 
 - [ ] **H9. Authorization-header / PII scrubbing review for lograge + Sentry (raw PAT must never leak)**
+  - **Progress (2026-12-13, DOC-04):** Sentry is not used (D4). The `app_error` line carries no
+    exception message, header or param. The lograge part applies only if lograge is added (H8).
   - **Type:** code
   - **Files:** `config/initializers/filter_parameter_logging.rb`, `config/initializers/sentry.rb`, `config/environments/production.rb` (lograge)
   - **Why:** `filter_parameters` scrubs params, NOT the `Authorization: Basic`/`Bearer` HEADER that carries PAT credentials.
@@ -711,6 +751,9 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
   - **Depends on:** —
 
 - [ ] **H13. Verify SQLite WAL / busy_timeout / PRAGMAs (concurrency + safe online-backup precondition)**
+  - **Progress (2026-12-13, DOC-04):** this is a precondition of B18, not a successor. The backup
+    script copies with `VACUUM INTO`, not `.backup`, and runs `PRAGMA integrity_check` on each copy. Open: the WAL
+    and `busy_timeout` checks on the server.
   - **Type:** ops/config
   - **Files:** `config/database.yml` (only `timeout: 5000`, no journal_mode/synchronous/mmap)
   - **Why:** The registry does concurrent read-during-write; the backup task (B18) uses `.backup` which needs WAL to be consistent;
@@ -753,6 +796,9 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
   - **Depends on:** D3
 
 - [ ] **H16. CODE: Boot-time validation of `REGISTRY_ADMIN_EMAIL` in production**
+  - **Progress (2026-12-13, DOC-04):** the premise is gone. A blank `REGISTRY_ADMIN_EMAIL` no
+    longer makes a push fail; it only means no one is admin (ADR-0009). What is left is optional (fail or warn at
+    boot) and needs an owner decision to keep or drop.
   - **Type:** code
   - **Files:** `config/initializers/registry.rb:2`, `test/integration/registry_admin_email_boot_test.rb`
   - **Why:** `registry.rb:2` reads `REGISTRY_ADMIN_EMAIL` (default nil) and never validates. A blank admin email is only discovered at
@@ -816,6 +862,9 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
   - **Depends on:** —
 
 - [ ] **H20. CONFIG: Turn on Secure cookies + force_ssl/assume_ssl + static assertion test**
+  - **Progress (2026-12-13, DOC-04):** `production.rb` reads `force_ssl` / `assume_ssl` from the
+    environment (B10), so step 3's assertion for a literal `config.force_ssl = true` no longer fits; assert the
+    env-driven line instead, or check the deployed values. Open: the HTTPS cookie check.
   - **Type:** config
   - **Files:** `config/environments/production.rb:28,31`, `config/deploy.yml`, `test/integration/session_cookie_hygiene_test.rb`
   - **Why:** Rails 8.1 defaults already give the session cookie HttpOnly + SameSite=Lax (pinned by `session_cookie_hygiene_test.rb`
@@ -891,6 +940,9 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
   - **Depends on:** D1
 
 - [ ] **H25. SolidQueue FAILED-job buildup alerting (distinct from "supervisor not running")**
+  - **Progress (2026-12-13, DOC-04):** Sentry is not used (D4). `script/ops/error_watch.sh` warns
+    when `solid_queue_failed_executions` has rows and when GC has stopped. Open: install it on the server and check
+    with a raising job.
   - **Type:** ops/code
   - **Files:** `config/recurring.yml`, `config/initializers/sentry.rb` (H8), `SolidQueue::FailedExecution`
   - **Why:** B17 verifies the supervisor runs and H8 wires Sentry, but no task confirms ActiveJob exceptions in recurring jobs (e.g.
@@ -947,6 +999,8 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
   - **Depends on:** D1
 
 - [ ] **H29. Ensure `/help` shows the correct registry host in production (DX surface of B6)**
+  - **Progress (2026-12-13, DOC-04):** `config/deploy.yml` now injects `REGISTRY_HOST` (B6).
+    Open: the production check below.
   - **Type:** config
   - **Files:** `config/deploy.yml`, `config/application.rb:49`, `app/controllers/help_controller.rb`, `app/views/help/show.html.erb`
   - **Why:** `/help` is fully wired (`help_controller` sets `@registry_host = Rails.configuration.registry_host`; `application.rb:49`
@@ -959,7 +1013,9 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
     `kamal app exec 'bin/rails runner "puts Rails.configuration.registry_host"'` prints the real host[:port].
   - **Depends on:** B6, D1
 
-- [ ] **H30. Remove the false Docker Compose deploy claims (no `docker-compose.yml` exists)**
+- [x] **H30. Remove the false Docker Compose deploy claims (no `docker-compose.yml` exists)**
+  - **Closed (2026-12-13, DOC-04):** no longer applicable. D9 was resolved as re-add, `docker-compose.yml` exists,
+    and the Compose claims in README, TOOLS.md and STACK.md describe it.
   - **Type:** docs
   - **Files:** `README.md:73,486-490`, `docs/standards/TOOLS.md:86`, `docs/standards/STACK.md:47`
   - **Why:** `ls docker-compose*` → not-found. README advertises `docker-compose up --build` (`:489`) and "Kamal 2 or Docker Compose"
@@ -974,6 +1030,9 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
   - **Depends on:** D9
 
 - [ ] **H31. Fix the REGISTRY_ANONYMOUS_PULL default documentation mismatch (README says false, code defaults true)**
+  - **Progress (2026-12-13, DOC-04):** the drift is gone: README and `registry.rb` both say `true`,
+    and the runbook has the D3 decision step. Open: README does not warn in so many words that the default is
+    world-readable.
   - **Type:** docs
   - **Files:** `README.md:129`, `config/initializers/registry.rb:4`
   - **Why:** README.md:129 documents the default as `false`, but `registry.rb:4` defaults to `"true"`. Dangerous drift: an operator
@@ -993,6 +1052,8 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
 - [ ] **M1. Add an error sink + Docker log rotation (umbrella; implemented by D4 → H7 + H8).**
   Verify both landed: rotation visible in `docker inspect … HostConfig.LogConfig`; a deliberate 500 produces an event in the sink.
   - **Files:** `config/environments/production.rb:36-41`, `config/deploy.yml`. **Depends on:** D4.
+  - **Progress (2026-12-13, DOC-04):** the sink is self-collection, not Sentry (D4): the `app_error` line plus
+    `script/ops/error_watch.sh`. Open: Kamal log rotation (H7) and the server-side check.
 
 - [ ] **M2. Verify Rack::Attack throttles fire in production (runtime confirmation of H17).**
   - **Type:** ops. **Files:** `config/initializers/rack_attack.rb`, `config/environments/production.rb:50`.
@@ -1009,6 +1070,9 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
   - **Acceptance:** `kamal app exec 'bin/rails runner "puts Rails.configuration.storage_path"'` prints a path under `/rails/storage` · after push + redeploy the image still `docker pull`s.
 
 - [ ] **M4. Verify `EnforceRetentionPolicyJob` and `PruneOldEventsJob` do the right thing (and are enabled on purpose).**
+  - **Progress (2026-12-13, DOC-04):** H4 is fixed, and retention now deletes a tag only when the
+    tag's own last push is also older than the window (ADR-0005), so a freshly pushed tag is kept. Open: the
+    production policy decision and checks.
   - **Type:** ops. **Files:** `app/jobs/enforce_retention_policy_job.rb:23,40-42`, `app/jobs/prune_old_events_job.rb:5`, `config/recurring.yml`, `config/deploy.yml`, the related job tests.
   - **Why:** `EnforceRetentionPolicyJob` is a no-op unless `RETENTION_ENABLED=true` (job:40-42) — so by default retention does NOT run
     despite being scheduled daily 3am. It only deletes TAGS; blob reclamation relies on `CleanupOrphanedBlobsJob`'s orphan-manifest
@@ -1039,6 +1103,8 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
   - **Depends on:** D2.
 
 - [ ] **M7. Resolve the dead `SENDFILE_HEADER` claim: wire `x_sendfile_header` + Nginx `X-Accel-Redirect`, OR drop the zero-copy claim.**
+  - **Progress (2026-12-13, DOC-04):** `PUMA_THREADS` is no longer read; where Path A names it,
+    size `RAILS_MAX_THREADS`.
   - **Type:** docs/config. **Files:** `README.md:121,340,501`, `config/environments/production.rb`, `app/views/help/show.html.erb:122-139`, `app/controllers/v2/blobs_controller.rb:19`, `docs/standards/STACK.md:46`.
   - **Why:** README documents `SENDFILE_HEADER` in three places and STACK.md:46 credits Thruster with "X-Sendfile", but NOTHING sets
     `config.action_dispatch.x_sendfile_header` anywhere in `config/`. `blobs_controller.rb:19` `send_file` therefore streams the whole
@@ -1064,6 +1130,8 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
   - **Acceptance:** runbook explains migrations are automatic and warns about CMD/guard coupling · `kamal app exec --reuse 'bin/rails runner "puts ActiveRecord::Base.connection.migration_context.needs_migration? ? \"PENDING\" : \"OK\""'` prints `OK` after `kamal setup`.
 
 - [ ] **M9. No-op deletion / "blob file missing on disk vs DB row" integrity scrub (post-restore drift).**
+  - **Progress (2026-12-13, DOC-04):** `script/ops/restore_drill.sh` checks a restored snapshot
+    for missing referenced blobs and counts orphan files. Open: nothing scrubs the live volume.
   - **Type:** code/ops. **Files:** `app/jobs/cleanup_orphaned_blobs_job.rb`, `app/services/blob_store.rb`.
   - **Why:** `CleanupOrphanedBlobsJob` tolerates a missing file when deleting, but nothing proactively detects drift (a DB blob row with
     no file after a partial restore, or a disk blob with no row). Relevant because the B18 restore drill can produce such drift.
@@ -1096,6 +1164,8 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
   - **Depends on:** B12.
 
 - [ ] **M13. Secret rotation runbook (master.key, Google client_secret, KAMAL_REGISTRY_PASSWORD, PATs).**
+  - **Progress (2026-12-13, DOC-04):** `kamal env push` does not exist in Kamal 2; rotation steps
+    must use `kamal deploy`.
   - **Type:** docs. **Files:** `docs/PRE_SERVER_REGISTRATION_TODO.md`, `.kamal/secrets`, `config/credentials.yml.enc`.
   - **Why:** A leaked master.key compromises all secrets at once; there is no documented re-encrypt → redeploy → `kamal env push` → revoke-old procedure.
   - **Steps:** Write a rotation procedure for each secret with the exact command sequence and no-downtime ordering.
@@ -1114,16 +1184,16 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
 | `RAILS_MASTER_KEY` | `.kamal/secrets:20` (→ real `config/master.key` or secret manager); `deploy.yml:45-46` `env.secret` | Decrypts credentials; derives `secret_key_base`; signs cookies/sessions | App boots but OAuth login fails and sessions silently break |
 | `KAMAL_REGISTRY_PASSWORD` | `.kamal/secrets` | Auth to the *container image* registry (ghcr.io / Docker Hub / …) | `kamal deploy` cannot push the built image |
 | Google OAuth (`google_oauth` in `credentials.yml.enc`) | encrypted credentials | Sign in with Google → user + PAT identity | All logins fail; cannot mint PATs → no authenticated push |
-| `REGISTRY_ADMIN_EMAIL` | `deploy.yml` env.clear | Owner identity for first push to a NEW repo | First push 500s with `RecordNotFound` (B13/B14) |
+| `REGISTRY_ADMIN_EMAIL` | `deploy.yml` env.clear | Break-glass admin, checked on every request (ADR-0009); migrations read it only for ownerless repos | Unset or wrong: no one (or the wrong account) is admin; pushes still work (B13) |
 | `REGISTRY_HOST` | `deploy.yml` env.clear | `host[:port]` rendered in every `/help` docker command | `/help` shows `localhost:3000`; every copy-paste command wrong (B6/H29) |
 | `REGISTRY_ANONYMOUS_PULL` | `deploy.yml` env.clear | Toggles unauthenticated read (not `GET /v2/`, ADR-0004) | Defaults `true` → all repos world-readable via HTTP; one DB UPDATE per anonymous manifest pull (D3/H15) |
 | `SOLID_QUEUE_IN_PUMA` | already `true` in `deploy.yml:50` | Runs recurring GC/retention/prune in Puma | If unset on single node, GC jobs never run → volume fills (B17) |
 | `RAILS_MAX_THREADS` | `deploy.yml` env.clear | Puma thread count AND SQLite pool `max_connections` (`PUMA_THREADS` is no longer read) | Unset → both 16; a value set only in `PUMA_THREADS` is ignored (H12) |
 | `MAX_REQUEST_BODY` | `deploy.yml` env.clear | Pins Thruster body cap to 0 (unlimited) | Default already 0 in 0.1.17; pin guards a future regression 413ing GB layers (H10) |
-| `SENTRY_DSN` (if D4=Sentry) | `deploy.yml` `env.secret` + `.kamal/secrets` | Exception reporting | 500s invisible (no sink) (H8) |
+| `SENTRY_DSN` (not used) | — | Superseded: D4 chose self-collection | — |
 | `STORAGE_PATH` | optional; default `/rails/storage/registry` on the Kamal volume | Blob storage root | Default correct; setting it OUTSIDE `/rails/storage` loses blobs on redeploy (M3) |
 | `RETENTION_ENABLED` (+ `RETENTION_DAYS_WITHOUT_PULL`, `RETENTION_MIN_PULL_COUNT`, `RETENTION_PROTECT_LATEST`) | `deploy.yml` env.clear | Enables tag retention | Defaults off → retention silently never runs despite being scheduled (M4) |
-| `DISK_WARN_PCT` / `DISK_CRITICAL_PCT` / `DISK_MIN_FREE_BYTES` | `deploy.yml` env.clear | Disk monitoring + upload backpressure | No monitoring → full volume corrupts all 4 SQLite DBs (H3) |
+| `DISK_WARN_PCT` / `DISK_CRITICAL_PCT` / `DISK_MIN_FREE_BYTES` | `deploy.yml` env.clear | Disk monitoring + upload backpressure | No monitoring → full volume corrupts all 4 SQLite DBs (H3). Now host-side: `script/ops/disk_monitor.sh` reads `DISK_WARN_PCT` / `DISK_CRIT_PCT`; the app reads none of these |
 | `JOB_CONCURRENCY` | optional, `deploy.yml:49` | SolidQueue worker count | Default 1 fine for single-node SQLite |
 
 ---
@@ -1139,36 +1209,37 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
 - [ ] **Backup target (B18).** S3/GCS bucket or remote rsync/ssh host; creds in `.kamal/secrets`; retention rule; restore drill executed.
 - [ ] **External uptime monitor (H24).** UptimeRobot/BetterStack/Healthchecks.io on `https://<REGISTRY_DNS_NAME>/up` (1-2 min) + a `/v2/` liveness probe; alert channel documented.
 - [ ] **Error sink account (D4/H8).** Sentry (or chosen) project + DSN.
+  - **Progress (2026-12-13, DOC-04):** D4 chose self-collection, so no Sentry project or DSN is needed; what is needed is
+    the messenger webhook for `script/ops/notify.sh`.
 - [ ] **Operator machine prerequisites.** `kamal`, `docker`, SSH key to `<REAL_HOST>`, `gh` (if ghcr.io token), the real `config/master.key`.
 
 ---
 
 ## First-deploy runbook (ordered)
 
-Do these in exactly this order. The admin-bootstrap ordering (steps 6-7) is the single most dangerous trap.
+Do these in exactly this order. Admin needs no ordering: it follows `REGISTRY_ADMIN_EMAIL` on every check (ADR-0009).
 
 1. **Pre-flight decisions (D1–D12).** Resolve at minimum TLS (D1), single-node (D2), anonymous-pull (D3), error sink (D4),
    image registry (D6). Record chosen values here.
 2. **Resolve `config/deploy.yml` scaffold placeholders.** `image: <REGISTRY_NAMESPACE>/lite_docker_registry` (B1); `registry.server` +
    `username` + `password` (B2); `servers.web: <REAL_HOST>` (B3); `builder.arch` matches the server (H22); add `env.clear` keys
-   `REGISTRY_HOST`, `SOLID_QUEUE_IN_PUMA: true` (present), `RAILS_MAX_THREADS`, `MAX_REQUEST_BODY: 0`, anonymous-pull, retention/disk
-   as decided; add the `logging:` block (H7).
+   `REGISTRY_HOST`, `REGISTRY_ADMIN_EMAIL`, `SOLID_QUEUE_IN_PUMA: true` (present), `RAILS_MAX_THREADS`,
+   `MAX_REQUEST_BODY: 0`, anonymous-pull, retention/disk as decided; add the `logging:` block (H7).
 3. **Set secrets.** Provision the real `config/master.key` (B4, `chmod 600`); make `.kamal/secrets` robust (B5); set
-   `KAMAL_REGISTRY_PASSWORD` (B2) and `SENTRY_DSN` (H8) if chosen. Verify: `kamal secrets print` resolves non-empty values;
+   `KAMAL_REGISTRY_PASSWORD` (B2). Verify: `kamal secrets print` resolves non-empty values;
    `bin/rails runner 'puts Rails.application.credentials.dig(:google_oauth, :client_id).present?'` → `true`.
 4. **Google OAuth console (B8).** Create the Web OAuth client; redirect URI `https://<PROD_HOST>/auth/google_oauth2/callback`
    (https, exact host); store client_id/secret in credentials (B7). DNS for `<REGISTRY_DNS_NAME>` must already resolve to `<REAL_HOST>`.
-5. **Configure TLS (B9 or B11) + `assume_ssl`/`force_ssl`/`/up` exclusion (B10) + proxy healthcheck/app_port=80 (H23).**
-   Do NOT yet set `REGISTRY_ADMIN_EMAIL`.
+5. **Configure TLS (B9 or B11) + `RAILS_ASSUME_SSL`/`RAILS_FORCE_SSL` (B10) + proxy healthcheck/app_port=80 (H23).**
 6. **`kamal setup`.** Provisions Docker + kamal-proxy + first deploy. On first boot `bin/docker-entrypoint` runs `db:prepare`
    automatically (CMD's last two args are `./bin/rails server`) — do NOT run migrations manually. Verify: `curl -I https://<REGISTRY_DNS_NAME>/up` → 200;
    `curl -I https://<REGISTRY_DNS_NAME>/v2/` → 401 + `WWW-Authenticate: Basic realm="Registry"`.
-7. **Operator signs in via Google (B13).** Visit `https://<REGISTRY_DNS_NAME>/sign_in` and complete Google OAuth as the EXACT email
-   that will become `REGISTRY_ADMIN_EMAIL`. This creates the User + primary Identity rows `manifest_processor.rb` requires.
-   **THIS MUST HAPPEN BEFORE THE FIRST PUSH.**
-8. **Set `REGISTRY_ADMIN_EMAIL` + `kamal env push`.** Add `REGISTRY_ADMIN_EMAIL: <ADMIN_EMAIL>` to `deploy.yml` env.clear, then
-   `kamal env push` (container picks it up without a full redeploy). Setting this before step 7 is the ordering trap.
-   Verify: `kamal app exec --reuse 'bin/rails runner "puts User.find_by(email: ENV[\"REGISTRY_ADMIN_EMAIL\"])&.primary_identity.present?"'` → `true`.
+7. **Admin signs in via Google (B13).** Visit `https://<REGISTRY_DNS_NAME>/sign_in` and complete Google OAuth as
+   `REGISTRY_ADMIN_EMAIL`. This creates the account that holds admin. No push depends on it: the first push to a new
+   repository makes the pusher its owner.
+8. **Verify admin.** `kamal app exec --reuse 'bin/rails runner "puts User.all.any?(&:admin?)"'`
+   → `true`. To move admin later, edit `REGISTRY_ADMIN_EMAIL` in `deploy.yml` and run `kamal deploy`; no new sign-in
+   is needed (ADR-0009).
 9. **Verify the runtime invariants.** Recurring jobs (B17: `SolidQueue::RecurringTask.count == 4`, Supervisor heartbeat fresh);
    storage mount (H2: `df -h /rails/storage`); secret reached the container (`kamal app exec 'bin/rails runner "puts ENV[\"RAILS_MASTER_KEY\"].present?"'` → `true`).
 10. **Smoke test (real push/pull).** Mint a PAT at `/settings/tokens`, then from a client that trusts the cert:
@@ -1176,15 +1247,15 @@ Do these in exactly this order. The admin-bootstrap ordering (steps 6-7) is the 
     docker login <REGISTRY_DNS_NAME> -u <ADMIN_EMAIL> -p <oprk_token>      # Login Succeeded
     docker pull alpine
     docker tag alpine <REGISTRY_DNS_NAME>/smoke/alpine:1
-    docker push <REGISTRY_DNS_NAME>/smoke/alpine:1                         # first push: exercises manifest_processor.rb:18 — must NOT 500
+    docker push <REGISTRY_DNS_NAME>/smoke/alpine:1                         # first push to a new repo: the pusher becomes its owner
     docker rmi <REGISTRY_DNS_NAME>/smoke/alpine:1
     docker pull <REGISTRY_DNS_NAME>/smoke/alpine:1                         # succeeds from a clean cache
     ```
     Confirm the `smoke/alpine` repo appears at `https://<REGISTRY_DNS_NAME>/` with the admin as owner.
 11. **Set up backups + monitoring** (B18 backup + restore drill, H3 disk, H24 uptime) before announcing.
 
-**Three most common failures:** (1) push 500 = `REGISTRY_ADMIN_EMAIL` set before that user signed in; (2) `docker login` hangs/denied =
-plain HTTP to a non-localhost host with no TLS/insecure-registries; (3) login redirect mismatch = OAuth redirect URI host != `REGISTRY_HOST`.
+**Two most common failures:** (1) `docker login` hangs/denied = plain HTTP to a non-localhost host with no
+TLS/insecure-registries; (2) login redirect mismatch = OAuth redirect URI host != `REGISTRY_HOST`.
 
 ---
 
@@ -1194,7 +1265,8 @@ Run against the REAL host; check each off in this file.
 
 1. **Health & discovery.** `curl -sf https://<REGISTRY_DNS_NAME>/up` → 200; `curl -s https://<REGISTRY_DNS_NAME>/v2/` → 401 with
    `WWW-Authenticate: Basic realm="Registry"` and `Docker-Distribution-API-Version: registry/2.0`.
-2. **Admin bootstrap.** Admin signed in BEFORE first push; `/help` shows the real host (not `localhost:3000`).
+2. **Admin and host.** The `REGISTRY_ADMIN_EMAIL` account has signed in and is admin (runbook step 8); `/help` shows
+   the real host (not `localhost:3000`).
 3. **Login (TLS canary).** `docker login <REGISTRY_DNS_NAME> -u <ADMIN_EMAIL> -p <oprk_token>` → `Login Succeeded`.
 4. **Small push.** `docker push <REGISTRY_DNS_NAME>/smoke/alpine:1` → 201/200, no 500.
 5. **Large push (>1GB layer).** Exercises `MAX_REQUEST_BODY=0` + upload timeouts → 201/202, no 413/408.
@@ -1203,8 +1275,10 @@ Run against the REAL host; check each off in this file.
 8. **Anonymous-pull matches D3.** OFF → `docker logout` then pull → 401; ON → anonymous `curl` of a manifest → 200 with no `PullEvent`
    row, an authenticated pull → one `PullEvent` (per H6). Docker with the legacy image store needs `docker login` to pull either way (ADR-0004).
 9. **Protocol conformance (M12).** `curl -sI` of a manifest returns the correct `vnd.docker.distribution.manifest.v2+json` media type + `Docker-Content-Digest`; upload POST returns 202 with a `Location`. Optionally `skopeo copy`/`crane pull`.
-10. **Error sink (H8).** `kamal app exec "bin/rails runner 'Sentry.capture_message(\"smoke\")'"` → event lands in Sentry; the raw `oprk_`/`Authorization` value never appears (H9).
-11. **Logs & rotation.** `kamal app logs | head` shows single-line JSON; `docker inspect <container> --format '{{json .HostConfig.LogConfig}}'` shows `max-size`/`max-file`.
+10. **Error sink (H8).** An unhandled error writes one `"event":"app_error"` line to the app log and
+    `script/ops/error_watch.sh` alerts on it (use the fake receiver until real delivery is approved); the line carries
+    no `oprk_` token or `Authorization` value (H9).
+11. **Logs & rotation.** `kamal app logs | head` shows request logs (single-line JSON only once lograge is added, H8); `docker inspect <container> --format '{{json .HostConfig.LogConfig}}'` shows `max-size`/`max-file`.
 12. **Recurring jobs (B17).** `SolidQueue::RecurringTask.count == 4`; Supervisor heartbeat < 1 min; a manual `CleanupOrphanedBlobsJob.perform_now` reaches `finished_at`.
 13. **Persistence (H2).** Push a tag, `kamal deploy`, `docker pull` the same tag → succeeds (blobs survived the redeploy).
 14. **Throttling (M2).** Without valid credentials, the (`REGISTRY_V2_WRITE_LIMIT`+1)th non-GET `/v2` (default 601st) from one address
