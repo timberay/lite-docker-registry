@@ -16,8 +16,12 @@ tagged.
   admin is checked, case-insensitively and without trimming whitespace. After
   the app restarts with a new value, the named user is admin and the previous
   admin is not, on the web and on PATs issued earlier, with no new sign-in. An
-  unset value means no admin. Repository owner and member permissions do not
-  change. The `users.admin` column is no longer read or written; no migration.
+  unset value means no admin. The check fails closed: the account's last
+  verified sign-in email must match too (a stale account email left by a
+  sign-in with an address another user holds never grants admin), and if more
+  than one account matches the setting ignoring case, no one is admin.
+  Repository owner and member permissions do not change. The `users.admin`
+  column is no longer read or written; no migration.
 
 ### Upgrade check
 
@@ -28,7 +32,11 @@ tagged.
   upgrading, list the flagged accounts and compare them with
   `REGISTRY_ADMIN_EMAIL` (on the Compose path:
   `docker compose exec app bin/rails runner 'puts User.where(admin: true).pluck(:email)'`),
-  then set the variable to the account that should keep break-glass.
+  then set the variable to the account that should keep break-glass. Also
+  check that exactly one account matches the setting ignoring case and that its
+  last sign-in email is the same address; otherwise there is no admin:
+  `docker compose exec app bin/rails runner 'e = ENV.fetch("REGISTRY_ADMIN_EMAIL"); User.where("LOWER(email) = ?", e.downcase(:ascii)).each { |u| puts [u.email, u.primary_identity&.email].inspect }'`
+  must print one line with both addresses equal to the setting (case aside).
 
 ## lite-docker-registry-v3.1.0 — 2026-12-12
 
