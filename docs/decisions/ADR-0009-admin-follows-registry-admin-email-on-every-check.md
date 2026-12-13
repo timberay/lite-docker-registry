@@ -30,21 +30,26 @@ PATs work without a sign-in.
 Option 2 (owner decision, 2026-12-13). `User#admin?` compares the user's email
 with the current `REGISTRY_ADMIN_EMAIL` on every call, case-insensitively and
 without trimming whitespace (the comparison `User.admin_email?` already used).
+Only ASCII letters are case-folded; non-ASCII letters must match exactly.
 Every admin check (`RepositoryAuthorization#authorize_for!`, which serves the
 web and the V2 API) goes through it. An unset or blank setting means no admin.
 
 The check fails closed when the match is not trustworthy:
 
-- The primary identity's email (the verified address of the last sign-in) must
-  match the setting too. A sign-in whose new email another user already holds
-  leaves `users.email` at the old address (`Auth::LoginTracker`); that stale
-  address never grants admin. A user without a primary identity is not admin.
+- The user must have a primary identity, and every identity linked to the user
+  must carry the configured email. A sign-in whose new email another user
+  already holds leaves `users.email` at the old address (`Auth::LoginTracker`),
+  and a new identity signing in with that old address is then attached to the
+  same user. PATs authenticate as the user, so without this rule the moved
+  identity's existing PATs would gain admin. An admin with several identities
+  on the same address is unaffected.
 - If more than one account matches the setting ignoring case, no one is admin.
   `users.email` uniqueness is case-sensitive, so existing data can hold such
   accounts.
 
-Only a user whose email matches pays for the extra queries: loading the primary
-identity and one count over `users` (`LOWER(email)` cannot use the email index).
+Only a user whose email matches pays for the extra queries: reading the emails
+of the user's identities and one count over `users` (`LOWER(email)` cannot use
+the email index).
 A change takes effect on the first request after the app loads the new value
 (a restart, as for any `.env` change), on the web and on existing PATs, with no
 new sign-in. Only global admin moves: repository owner and member roles are
@@ -62,7 +67,7 @@ to keep the change minimal.
 - Negative: an account flagged admin in the console (`users.admin = true`) is no
   longer admin unless its email matches the setting, and there can be at most
   one admin. If accounts differing only in email case match the setting, or the
-  named account's email is stale, there is no admin until the data is fixed.
+  named account has an identity on another address, there is no admin until the data is fixed.
   `users.admin` values in existing databases are now misleading.
 - Neutral: an install whose admin is the account named by the setting, the
   documented setup, sees no change. Not a breaking change of the documented
