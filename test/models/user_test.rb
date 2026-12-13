@@ -140,4 +140,28 @@ class UserTest < ActiveSupport::TestCase
     assert_equal 2, users(:admin).identities.count
     assert users(:admin).reload.admin?
   end
+
+  test "admin? is false when every identity matches the setting but users.email does not" do
+    tonny = users(:tonny)
+    sign_in_with_taken_email!(identities(:tonny_google), "carol@timberay.com")
+    assert_equal [ "carol@timberay.com" ], tonny.identities.pluck(:email)
+    assert_equal "tonny@timberay.com", tonny.reload.email
+
+    Rails.configuration.x.registry.admin_email = "carol@timberay.com"
+    refute tonny.admin?
+    assert users(:carol).admin?
+  end
+
+  test "a non-ASCII upper-case setting does not match a lower-case account" do
+    emile = create_case_variant_user!("\u00e9mile@timberay.com")
+    Rails.configuration.x.registry.admin_email = "\u00c9MILE@timberay.com"
+    refute User.admin_email?(emile.email)
+    refute emile.admin?
+  end
+
+  test "admin? folds ASCII case only, also for an account with non-ASCII letters" do
+    emile = create_case_variant_user!("\u00c9MILE@timberay.com")
+    Rails.configuration.x.registry.admin_email = "\u00c9mile@TIMBERAY.com"
+    assert emile.admin?
+  end
 end
