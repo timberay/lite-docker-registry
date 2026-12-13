@@ -393,7 +393,7 @@ Pagination for catalog and tag listing: `?n=100&last=<cursor>`, clamped to 1–1
 
 ### Three Upload Modes
 
-1. **Blob mount** (cross-repo blob reuse) — `POST /v2/<repo>/blobs/uploads?mount=<digest>&from=<source_repo>`. If the blob already exists, `references_count` is incremented and the server returns `201` with a `Location` header. No data transfer.
+1. **Blob mount** (cross-repo blob reuse) — `POST /v2/<repo>/blobs/uploads?mount=<digest>&from=<source_repo>`. If `<source_repo>` references the blob, the server returns `201` with a `Location` header and no data is transferred (`references_count` is counted later, by the manifest push); otherwise it starts a normal upload session.
 2. **Monolithic upload** — `POST /v2/<repo>/blobs/uploads?digest=<digest>` with the entire blob as the body. The server verifies the digest and creates the `Blob` in a single request.
 3. **Chunked upload** — `POST` to start (returns a `uuid` and `Location`), `PATCH` repeatedly to append chunks, `PUT ?digest=<digest>` to finalize. Each `PATCH` response advances the `Range: 0-<byte_offset-1>` header.
 
@@ -409,7 +409,7 @@ Orchestrated by `ManifestProcessor#call(repo_name, reference, content_type, payl
    - Protected tag name, no such tag yet → allowed (first creation).
    - Protected tag + different digest → `Registry::TagProtected` (409).
    - Protected tag + **same** digest → allowed (idempotent, CI-retry-safe).
-6. Upsert the `Manifest` keyed on unique `digest`, parse config JSON to extract `architecture`, `os`, and the nested `config` object (stored in `docker_config`).
+6. Upsert the `Manifest` keyed on `digest` within the repository, parse config JSON to extract `architecture`, `os`, and the nested `config` object (stored in `docker_config`).
 7. Replace `Layer` rows (one per layer entry in order; the same blob may appear twice); increment `blob.references_count` for each.
 8. Attach the tag, emitting a `TagEvent` (`action: "create"` or `"update"`, with previous/new digests).
 9. Recompute `repository.total_size` as the sum of all layer blob sizes.
@@ -442,7 +442,7 @@ All models live in `app/models/`.
 | Model | Purpose / Notable Columns |
 |-------|---------------------------|
 | `Repository` | `name` (unique, may contain `/`), `description`, `maintainer`, `tag_protection_policy`, `tag_protection_pattern`, `tags_count` (counter cache), `total_size`. Exposes `tag_protected?(name)` and `enforce_tag_protection!(name, new_digest:, existing_tag:)`. |
-| `Manifest` | `digest` (unique), `media_type`, `payload`, `size`, `config_digest`, `architecture`, `os`, `docker_config`, `pull_count`, `last_pulled_at`. |
+| `Manifest` | `digest` (unique per repository), `media_type`, `payload`, `size`, `config_digest`, `architecture`, `os`, `docker_config`, `pull_count`, `last_pulled_at`. |
 | `Tag` | `(repository_id, name)` unique. `belongs_to :repository, counter_cache: true` and `belongs_to :manifest`. `to_param` returns `name` for URL routing. |
 | `Blob` | `digest` (unique), `size`, `content_type`, `references_count`. When `references_count` reaches 0, the blob is GC-eligible once unused for an hour (`Blob::GRACE_PERIOD`). |
 | `Layer` | Join table between `Manifest` and `Blob` with `position` (0-based). Unique on `(manifest_id, position)`; the same blob may appear at two positions. |
