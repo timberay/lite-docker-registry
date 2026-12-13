@@ -172,13 +172,23 @@ that changes it on every request escapes the per-address budget.
 
 All state is on the `lite-docker-registry_lite_docker_registry_storage` Docker volume
 (`/rails/storage` in the container): `production*.sqlite3` ×4, Active Storage,
-and `registry/blobs`. **There is no automatic off-host backup** — set one up
-(it's blocker B18 in `PRE_SERVER_REGISTRATION_TODO.md`):
+and `registry/blobs`. **The install turns on no automatic off-host backup** — set
+one up (it's blocker B18 in `PRE_SERVER_REGISTRATION_TODO.md`):
 
 - SQLite: copy with the online backup API, never `cp` a live WAL DB —
-  `sqlite3 production.sqlite3 ".backup '/dest/production.sqlite3'"` (×4).
-- Blobs: `rsync`/`aws s3 sync` of `registry/blobs` (content-addressed, safe to
-  copy live).
+  `sqlite3 production.sqlite3 ".backup '/dest/production.sqlite3'"` (×4). Copy the
+  DBs before the blobs.
+- Blobs: `rsync`/`aws s3 sync` of `registry/blobs`. Uploads can keep running (a
+  published blob is never overwritten), but a delete or GC during the copy can
+  remove a blob the DB copy still references. Either keep deletes and GC from
+  running for the whole copy (stop the app), take DBs and blobs from one
+  point-in-time snapshot, or check afterwards that every blob the main DB copy
+  references (layers and `manifests.config_digest`) is in the blob copy, and treat
+  a missing one as a failed backup.
+- The optional `script/ops/backup.sh` takes the last route (DBs first; it fails
+  and alerts on a missing referenced blob). It is one of the host tools under
+  [Operations](#operations): rehearsed locally, not yet verified on a production
+  server.
 - **Restore needs the matching `master.key`** — back it up separately, or a
   restored volume can't decrypt OAuth credentials. Rehearse a restore before you
   rely on it.
