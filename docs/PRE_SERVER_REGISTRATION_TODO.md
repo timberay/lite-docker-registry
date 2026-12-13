@@ -1024,7 +1024,7 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
 
 - [x] **H30. Remove the false Docker Compose deploy claims (no `docker-compose.yml` exists)**
   - **Closed (2026-12-13, DOC-04):** no longer applicable. D9 was resolved as re-add, `docker-compose.yml` exists,
-    and the Compose claims in README, TOOLS.md and STACK.md describe it.
+    and the Compose claims in README and TOOLS.md describe it.
   - **Type:** docs
   - **Files:** `README.md:73,486-490`, `docs/standards/TOOLS.md:86`, `docs/standards/STACK.md:47`
   - **Why:** `ls docker-compose*` → not-found. README advertises `docker-compose up --build` (`:489`) and "Kamal 2 or Docker Compose"
@@ -1053,6 +1053,22 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
     2. Ensure the runbook has an explicit anonymous-pull decision step.
   - **Acceptance:** README `REGISTRY_ANONYMOUS_PULL` default matches `registry.rb:4` (no drift) · README warns the default is world-readable · runbook contains the decision step.
   - **Depends on:** D3
+
+- [ ] **H32. Check production data written by pre-fix code (SEC-01 steps 4–5, INT-09 step 3)**
+  - **Applies to:** existing installs that wrote data before the fix (`e76f7fb`, released in 3.0.0).
+    Not applicable to a new, empty server.
+  - **Type:** ops
+  - **Files:** `docs/research/2026-12-07-feature-review-improvements.md` (sections SEC-01 and INT-09)
+  - **Why:** the code fix does not repair stored data: malformed digests (SEC-01) and blobs whose content does not
+    match their name (INT-09) can remain.
+  - **Steps:**
+    1. Read-only, can run now: look for malformed digests in `blobs.digest`, `manifests.config_digest` and the layer
+       digests inside manifest bodies (SEC-01 step 4).
+    2. Read-only, can run now: recompute the digest of every stored blob and list mismatches (INT-09 step 3).
+    3. After a backup (B18): clean up. For SEC-01 hits, remove whole manifests, not just blob rows, and never delete
+       the file at the path a malformed digest points to (SEC-01 step 5).
+  - **Acceptance:** both checks ran on the production data and their results are recorded · every hit is cleaned up.
+  - **Depends on:** B18 (cleanup only)
 
 ---
 
