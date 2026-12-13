@@ -718,3 +718,22 @@ ADR-0003은 Launch 단계에서 호환성이 깨지는 변경마다 마이그레
 4. **저장소 단위 읽기 권한 없음**: AUTH-03은 익명 방문자만 막는다. 로그인한 사용자는 모든 저장소를 읽는다(UC-AUTH-015의 단일 조직 전제).
 5. **배포 준비**: 7.4절 8번의 MAJOR 판단에 태그 참조 DELETE 의미 변경(INT-06)과 웹 로그인 요구(AUTH-03)가 더해진다. `untagged_at`·`pushed_at` 마이그레이션은 기동할 때 `db:prepare`로 적용된다. 버전 이름과 `PROJECT_STATE.md` 갱신은 소유자가 정한다.
 6. **그대로 남은 3묶음**: AUTH-01·AUTH-02 최소안, OPS-05, SEC-03, OPS-02·OPS-03 실측, DOC-01–04.
+
+### 7.6 DOC-01–04 반영 (2026-12-13)
+
+7.3절 3묶음의 DOC-01–04를 `main`(`c725607`)과 다시 대조해, 아직 어긋난 문장만 고쳤다.  
+관리자 로그인 순서는 AUTH-01의 결정(ADR-0009, 판정 때마다 `REGISTRY_ADMIN_EMAIL` 대조)에 맞춰 "순서 없음"으로 적었다.
+
+| 항목 | 그 사이 이미 해결된 것 | 이번에 고친 것 | 커밋 |
+|---|---|---|---|
+| DOC-01 | 없음(관리자 값 반영 방법은 ADR-0009 때 `README.md`·`docs/INSTALL.md`에 적음) | README·`docs/INSTALL.md`·`.env.example`·`install.sh`(출력 문자열만)의 선 로그인 안내와 "첫 push 500" 서술, `config/deploy.yml` 주석의 마이그레이션 서술 | `ba60fb1` |
+| DOC-02 | 쓰기 속도 제한, GC 삭제 조건, `Layer` 유일 색인 | 블롭 mount의 `references_count`, 매니페스트 다이제스트 유일 범위, Puma 워커 기본값(`.env.example`·`config/deploy.yml`) | `e863fa9` |
+| DOC-03 | `bin/ci`의 시험 단계(QA-01) | `TOOLS.md`·`STACK.md`의 없는 도구·기능 서술(Ruby Playwright·경매 스크레이퍼·시스템 시험·axe·`USE_MOCK`·dotenv·환경별 credentials·커밋 시점 시험 훅 등) | `18a566e` |
+| DOC-04 | — | 점검표에 진행 기록을 붙이고 B14·H4·H30을 닫음(미완료 81 → 78건). 첫 배포 런북과 배포 뒤 점검을 ADR-0009와 D4에 맞춤. Kamal 2에 없는 `kamal env push`를 정정 | `1c721cc` |
+
+검증: 닫은 항목의 근거 시험(`manifest_processor`·`manifest_first_push`·`cleanup_orphaned_blobs_job`·`anonymous_pull_regression`·`user`) → `114 runs, 284 assertions, 0 failures`.
+
+남은 것
+
+1. **ADR-0003의 "83건"**: Accepted ADR은 고치지 않으므로 2026-12-07 시점 기록으로 둔다. 현재 건수는 점검표의 체크 상자가 기준이다.
+2. **DOC 범위 밖에서 확인한 어긋남**: README의 `credentials:edit --environment <env>`(저장소는 `config/credentials.yml.enc` 하나를 쓴다)와 `SENDFILE_HEADER` 무복사 서술(설정하는 코드 없음, 점검표 M7·D10)은 고치지 않았다.

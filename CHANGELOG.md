@@ -25,6 +25,8 @@ tagged.
   case, no one is admin. Only ASCII letters are case-folded.
   Repository owner and member permissions do not change. The `users.admin`
   column is no longer read or written; no migration.
+- `install.sh`, `.env.example` and the install guide no longer say the admin must
+  sign in before the first push; the first pusher owns a new repository.
 
 ### Upgrade check
 
