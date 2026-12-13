@@ -13,9 +13,11 @@ tagged.
   ([ADR-0009](docs/decisions/ADR-0009-admin-follows-registry-admin-email-on-every-check.md)).
   Admin (write to and delete any repository) used to be fixed at the user's
   first sign-in. Now the user's email is compared with the setting each time
-  admin is checked, case-insensitively and without trimming whitespace. After
-  the app restarts with a new value, the named user is admin and the previous
-  admin is not, on the web and on PATs issued earlier, with no new sign-in. An
+  admin is checked, case-insensitively and without trimming whitespace. Once
+  the app loads a new value (`docker compose up -d` or `./install.sh --no-build`
+  on the Compose path, `kamal deploy` with Kamal; `docker compose restart` keeps
+  the old value), the named user is admin and the previous admin is not, on the
+  web and on PATs issued earlier, with no new sign-in. An
   unset value means no admin. The check fails closed: every sign-in identity
   linked to the account must carry the same address (an identity that moved to
   another address, leaving the account email stale, keeps the account from
@@ -29,8 +31,10 @@ tagged.
 - Not a breaking change of the documented interface: an install whose admin is
   the account named by `REGISTRY_ADMIN_EMAIL` sees no change. An account flagged
   admin by setting `users.admin` in the console is no longer admin unless its
-  email matches the setting, and only one account can be admin. Before
-  upgrading, list the flagged accounts and compare them with
+  email matches the setting, and only one account can be admin. After editing
+  `REGISTRY_ADMIN_EMAIL` in `.env`, recreate the container with
+  `docker compose up -d` first; the commands below read the value of the
+  running container. Before upgrading, list the flagged accounts and compare them with
   `REGISTRY_ADMIN_EMAIL` (on the Compose path:
   `docker compose exec app bin/rails runner 'puts User.where(admin: true).pluck(:email)'`),
   then set the variable to the account that should keep break-glass. Also

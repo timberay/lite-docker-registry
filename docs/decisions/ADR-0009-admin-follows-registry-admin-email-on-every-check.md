@@ -51,7 +51,8 @@ Only a user whose email matches pays for the extra queries: reading the emails
 of the user's identities and one count over `users` (`LOWER(email)` cannot use
 the email index).
 A change takes effect on the first request after the app loads the new value
-(a restart, as for any `.env` change), on the web and on existing PATs, with no
+(on the Compose path the container must be recreated with `docker compose up -d`;
+`docker compose restart` keeps the old value; with Kamal, `kamal deploy`), on the web and on existing PATs, with no
 new sign-in. Only global admin moves: repository owner and member roles are
 judged as before.
 

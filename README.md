@@ -180,7 +180,7 @@ Lite Docker Registry has two authentication surfaces:
      client_id: "xxx.apps.googleusercontent.com"
      client_secret: "GOCSPX-..."
    ```
-4. Set `REGISTRY_ADMIN_EMAIL=<your-email>`. The user with that email is admin; it is checked on every request, so changing the value (and restarting) grants or revokes admin without a new sign-in.
+4. Set `REGISTRY_ADMIN_EMAIL=<your-email>`. The user with that email is admin; it is checked on every request, so changing the value grants or revokes admin without a new sign-in once the app reloads it: `docker compose up -d` on the Compose path (`docker compose restart` keeps the old value), `kamal deploy` with Kamal. The check fails closed: there is no admin if that account also has a sign-in identity on another address, has no primary identity, or another account has the same email in different case (details in [ADR-0009](docs/decisions/ADR-0009-admin-follows-registry-admin-email-on-every-check.md)).
 5. _(optional)_ Restrict sign-up to your organization with `REGISTRY_ALLOWED_EMAIL_DOMAINS=timberay.com,example.org`. Only verified emails on those domains may sign in; an empty value (default) allows any verified Google account.
 
 > **Allowlist scope & limits**
