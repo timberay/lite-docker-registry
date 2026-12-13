@@ -29,10 +29,9 @@ module Auth
             matched
           else
             # Case C — brand-new user
-            new_user = User.create!(
-              email: profile.email,
-              admin: User.admin_email?(profile.email)
-            )
+            # users.admin is left at its default: User#admin? reads
+            # REGISTRY_ADMIN_EMAIL on every check, not this column (ADR-0009).
+            new_user = User.create!(email: profile.email)
             identity = new_user.identities.create!(
               provider: profile.provider,
               uid: profile.uid,
