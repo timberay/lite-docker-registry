@@ -393,7 +393,7 @@ Pagination for catalog and tag listing: `?n=100&last=<cursor>`, clamped to 1–1
 
 ### Three Upload Modes
 
-1. **Blob mount** (cross-repo blob reuse) — `POST /v2/<repo>/blobs/uploads?mount=<digest>&from=<source_repo>`. If `<source_repo>` references the blob, the server returns `201` with a `Location` header and no data is transferred (`references_count` is counted later, by the manifest push); otherwise it starts a normal upload session.
+1. **Blob mount** (cross-repo blob reuse) — `POST /v2/<repo>/blobs/uploads?mount=<digest>&from=<source_repo>`. If `<source_repo>` references the blob and both the blob record and its file exist, the server returns `201` with a `Location` header and no data is transferred (`references_count` is counted later, by the manifest push); otherwise it starts a normal upload session.
 2. **Monolithic upload** — `POST /v2/<repo>/blobs/uploads?digest=<digest>` with the entire blob as the body. The server verifies the digest and creates the `Blob` in a single request.
 3. **Chunked upload** — `POST` to start (returns a `uuid` and `Location`), `PATCH` repeatedly to append chunks, `PUT ?digest=<digest>` to finalize. Each `PATCH` response advances the `Range: 0-<byte_offset-1>` header.
 

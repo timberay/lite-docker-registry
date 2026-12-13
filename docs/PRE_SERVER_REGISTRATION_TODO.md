@@ -474,8 +474,17 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
     `script/ops` has `backup.sh` (restic; `VACUUM INTO` copies of the 4 DBs, then a check that every referenced blob
     is in the snapshot), `restore_drill.sh` (also checks blob content) and systemd timers, which replace steps 5-6.
     These passed local rehearsals only. H13 is a precondition of this item, despite H13's own `Depends on: B18`.
-    Open: the production steps in `docs/research/2026-12-11-ops-05-backup-monitoring-plan.md` and a real restore
-    drill.
+  - **Consistency condition (2026-12-13, DOC-04):** the DB copies and the blob copy are sure to agree only if deletes
+    and GC are stopped for the whole copy, or both come from one point-in-time snapshot; step 3's "safe to copy live"
+    does not cover deletes. Uploads need not stop from 3.0.0 on (`e76f7fb`: a published blob is never overwritten, and
+    unfinished uploads are not copied). `backup.sh` does neither of the two; following section 4.3 of the OPS-05 plan
+    it copies live and then fails and alerts if a blob referenced by the main DB copy is missing from the snapshot
+    (presence only, not content).
+  - **After a restore:** compare the restored main DB with the restored blobs before relying on it.
+    `restore_drill.sh` does this for a drill (referenced blobs present, every blob's content matching its digest);
+    there is no standalone command for a real restore (M9). A missing blob may still be in an earlier snapshot.
+    Open: the production steps in `docs/research/2026-12-11-ops-05-backup-monitoring-plan.md` (including a real
+    backup run and its alert) and a real restore drill with this comparison.
   - **Type:** ops
   - **Files:** `config/deploy.yml:70`, `lib/tasks/`, `bin/`, `config/recurring.yml`, `.kamal/secrets`
   - **Why:** `config/deploy.yml:70` literally says "Recommended to change this to a mounted volume path that is backed up off
