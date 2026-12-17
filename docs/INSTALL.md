@@ -1,4 +1,4 @@
-# Installing Lite Docker Registry (Docker Compose + Caddy)
+# Installing Lite Registry (Docker Compose + Caddy)
 
 This is the single-host distribution: one Docker Compose stack — the Rails app
 plus a Caddy reverse proxy that terminates TLS with automatic HTTPS. Everything
@@ -25,8 +25,8 @@ For multi-server / zero-downtime deploys, use Kamal instead
 ## Quick start
 
 ```bash
-git clone https://github.com/timberay/lite-docker-registry.git
-cd lite-docker-registry
+git clone https://github.com/timberay/lite-registry.git
+cd lite-registry
 cp .env.example .env          # the installer also does this if .env is absent
 $EDITOR .env                  # set REGISTRY_HOST and REGISTRY_ADMIN_EMAIL
 ./install.sh
@@ -170,7 +170,7 @@ that changes it on every request escapes the per-address budget.
 
 ### Data & backup
 
-All state is on the `lite-docker-registry_lite_docker_registry_storage` Docker volume
+All state is on the `lite-registry_lite_registry_storage` Docker volume
 (`/rails/storage` in the container): `production*.sqlite3` ×4, Active Storage,
 and `registry/blobs`. **The install turns on no automatic off-host backup** — set
 one up (it's blocker B18 in `PRE_SERVER_REGISTRATION_TODO.md`):
@@ -195,22 +195,104 @@ one up (it's blocker B18 in `PRE_SERVER_REGISTRATION_TODO.md`):
 
 ### Upgrading
 
-On a 3.0.x install, follow *From 3.0.x to 3.1.0* below. On a 1.x or 2.x
-install, first read *From 2.x to 3.0.0* below and change any setting it names (for
-example `PUMA_THREADS`). Then upgrade once: a 2.x install runs the commands
-below; a 1.x (`open-repo`) install runs the data copy under *From 1.x*
-instead, which ends with the same `./install.sh`.
+4.0.0 moves the data to a new volume, so an install older than 4.0.0 copies its data
+once instead of running the two commands below. On a 1.x or 2.x install, first read
+*From 2.x to 3.0.0* below and change any setting it names (for example
+`PUMA_THREADS`). Then upgrade once: a 2.x or 3.x install follows
+*From 3.x to 4.0.0*; a 1.x (`open-repo`) install runs the data copy under *From 1.x*.
+
+From 4.0.0 on, an update is:
 
 ```bash
 git pull
 ./install.sh         # rebuilds the image; db:prepare runs on boot (idempotent)
 ```
 
+#### From 3.x to 4.0.0
+
+4.0.0 renames the project from `lite-docker-registry` to `lite-registry`; the full
+list of changes, with the `REGISTRY_ADMIN_EMAIL` check to run before `git pull`, is in
+[CHANGELOG.md](../CHANGELOG.md). The Compose project name is part of every volume
+name, so the new version does not see the old volumes:
+
+| Old volume | New volume | Action |
+|---|---|---|
+| `lite-docker-registry_lite_docker_registry_storage` | `lite-registry_lite_registry_storage` | copy once (below) |
+| `lite-docker-registry_caddy_data` (certificates) | `lite-registry_caddy_data` | none, or copy for `tls internal` (below) |
+| `lite-docker-registry_caddy_config` | `lite-registry_caddy_config` | none |
+
+**Starting 4.0.0 without the copy brings up an empty registry**: no repositories,
+users or tokens. The old data is untouched on the old volume. The copy needs free
+disk space for a second set of the data. These commands replace the ones at the top
+of *Upgrading*:
+
+```bash
+git pull
+docker compose -p lite-docker-registry down   # stop the old stack; its volumes are kept
+docker compose up --no-start                  # create the new, empty volumes
+docker run --rm \
+  -v lite-docker-registry_lite_docker_registry_storage:/from:ro \
+  -v lite-registry_lite_registry_storage:/to \
+  alpine cp -a /from/. /to/
+./install.sh
+```
+
+**Already started 4.0.0 without the copy?** Do not copy over the databases it
+created. Run `docker compose down` and
+`docker volume rm lite-registry_lite_registry_storage` first (this deletes anything
+pushed to the empty registry), then run the commands above from the second one on.
+
+**Certificates.** Caddy starts with an empty `caddy_data` volume and gets a new Let's
+Encrypt certificate, which needs DNS and ports 80 and 443 as on the first install.
+With `tls internal`, the local CA is on that volume too: before `./install.sh`, copy
+`lite-docker-registry_caddy_data` to `lite-registry_caddy_data` the same way, or
+trust the new root CA on every client host.
+
+**Sign-in.** Every user signs in again once (the session cookie name changed).
+Personal access tokens (`oprk_…`) keep working, so Docker clients need no change.
+
+**Installed the timers in `script/ops/systemd`?** Remove the old units as root,
+before you stop the old stack, and move the settings and the state:
+
+```bash
+systemctl disable --now lite-docker-registry-{backup,disk-monitor,error-watch}.timer
+systemctl stop lite-docker-registry-{backup,disk-monitor,error-watch}.service
+rm /etc/systemd/system/lite-docker-registry-{backup,disk-monitor,error-watch}.{service,timer}
+systemctl daemon-reload
+systemctl reset-failed 'lite-docker-registry-*'
+rm -r /usr/local/lib/lite-docker-registry
+mv /etc/lite-docker-registry /etc/lite-registry
+mv /var/lib/lite-docker-registry /var/lib/lite-registry
+```
+
+In `/etc/lite-registry/ops.env`, set `APP_CONTAINER_FILTER` to
+`name=^lite-registry-app-1$` (Compose) and correct every path that holds the old
+folder or volume name (`RESTIC_PASSWORD_FILE`, `STORAGE_DIR`). Leave
+`RESTIC_REPOSITORY` and the password as they are: the backups stay in the same
+repository. Once the new stack runs, install the `lite-registry-*` units with the *Install* steps of
+[`script/ops/systemd/README.md`](../script/ops/systemd/README.md), without step 4.
+`restic forget` groups snapshots by path, so it keeps the snapshots of the old volume
+as a separate group; remove those by hand when you no longer need them.
+
+**Existing checkouts.** GitHub redirects the old repository URL, but point the
+checkout at the new one:
+
+```bash
+git remote set-url origin https://github.com/timberay/lite-registry.git
+```
+
+**Deploy with Kamal?** `service`, `image` and the volume in `config/deploy.yml` are
+renamed too (`lite_docker_registry_storage` → `lite_registry_storage`). Run
+`kamal app stop` from the old checkout, copy the volume on the server with the same
+`docker run` command and these two names, then deploy the new version. This path has
+not been rehearsed.
+
+Remove the old volumes only after the new stack checks out.
+
 #### From 3.0.x to 3.1.0
 
-Run the usual update commands at the top of *Upgrading* (`git pull`, then
-`./install.sh`). 3.1.0 has no breaking change and needs no setting, environment
-variable or migration step beyond that.
+3.1.0 has no breaking change and needs no setting, environment variable or migration
+step of its own. Upgrade a 3.0.x install with *From 3.x to 4.0.0* above.
 
 #### From 2.x to 3.0.0
 
@@ -277,10 +359,10 @@ for the tags it creates.
 
 #### From 1.x (`open-repo`)
 
-**Installed before the rename to `lite-docker-registry`?** The project was
-called `open-repo`, so its data sits on the `open-repo_open_repo_storage`
-volume. After the *From 2.x to 3.0.0* setting checks, copy it to the new
-volume once; this replaces the commands at the top of *Upgrading*:
+1.x was called `open-repo`, so its data sits on the `open-repo_open_repo_storage`
+volume. After the *From 2.x to 3.0.0* setting checks, copy it straight to the
+`lite-registry` volume once; this replaces the commands at the top of *Upgrading*
+and the copy under *From 3.x to 4.0.0*:
 
 ```bash
 git pull
@@ -288,7 +370,7 @@ docker compose -p open-repo down      # stop the old stack; its volumes are kept
 docker compose up --no-start          # create the new, empty volumes
 docker run --rm \
   -v open-repo_open_repo_storage:/from:ro \
-  -v lite-docker-registry_lite_docker_registry_storage:/to \
+  -v lite-registry_lite_registry_storage:/to \
   alpine cp -a /from/. /to/
 ./install.sh
 ```

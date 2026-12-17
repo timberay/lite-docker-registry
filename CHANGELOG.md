@@ -2,10 +2,26 @@
 
 Release notes for each version are published on GitHub Releases. This file
 keeps the entries of each release since `lite-docker-registry-v3.0.0`, newest
-first. Entries for the next release collect under `## Unreleased` until it is
-tagged.
+first. The 2.0.0 to 3.1.0 tags keep the `lite-docker-registry-` prefix; from 4.0.0 on
+the prefix is `lite-registry-`. Entries for the next release collect under
+`## Unreleased` until it is tagged.
 
 ## Unreleased
+
+This release will be tagged `lite-registry-v4.0.0`.
+
+### ⚠️ Breaking changes
+
+- **The project is renamed from `lite-docker-registry` to `lite-registry`** — with
+  every runtime identifier: the Compose project and its volumes, the Kamal service,
+  image and volume, the session cookie (`_lite_registry_session`), and the
+  `script/ops` systemd units and host folders (`/etc/lite-registry`,
+  `/var/lib/lite-registry`, `/usr/local/lib/lite-registry`). The repository is now
+  `https://github.com/timberay/lite-registry`.
+  **Upgrade action:** copy the data volume once before the first start, or the new
+  version comes up with an empty registry (the old data is untouched). Every user
+  signs in again once; personal access tokens keep working. Follow
+  *Upgrading → From 3.x to 4.0.0* in [docs/INSTALL.md](docs/INSTALL.md).
 
 ### Changes
 
@@ -30,7 +46,7 @@ tagged.
 
 ### Upgrade check
 
-- Not a breaking change of the documented interface: an install whose admin is
+- The admin change does not break the documented interface: an install whose admin is
   the account named by `REGISTRY_ADMIN_EMAIL` sees no change. An account flagged
   admin by setting `users.admin` in the console is no longer admin unless its
   email matches the setting, and only one account can be admin. After editing

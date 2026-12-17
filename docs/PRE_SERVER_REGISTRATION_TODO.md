@@ -1,7 +1,7 @@
 # Pre-Server-Registration TODO (Master Checklist)
 
 > **Date:** 2026-05-31
-> **Scope:** Everything required to run **Lite Docker Registry** (Rails 8 + Kamal 2 single-node Docker registry) in
+> **Scope:** Everything required to run **Lite Registry** (Rails 8 + Kamal 2 single-node Docker registry) in
 > REAL mode before announcing/registering the server. This is the authoritative, exhaustive checklist.
 > Actual implementation happens later — treat every item below as a gate.
 > **Method:** Whole-codebase audit (multi-agent adversarial workflow) + per-task source verification by hand.
@@ -21,7 +21,7 @@
   ~12 medium/low items. The most dangerous trap is **TLS** (Docker refuses Basic-auth over plain HTTP to a
   remote host). The former first-push admin-ordering trap no longer exists (B13, ADR-0009).
 - 🚨 **SECURITY INCIDENT (CRITICAL, do B0 first).** The GitHub source repo is now PUBLIC
-  (`timberay/lite-docker-registry`; formerly `timberay/open-repo`, itself renamed 2026-05-31) **and `config/master.key` is exposed in git history**
+  (`timberay/lite-registry`; formerly `timberay/lite-docker-registry`, before that `timberay/open-repo`, itself renamed 2026-05-31) **and `config/master.key` is exposed in git history**
   (committed in `8384a4f`, untracked later in `4cb4319` — but history is permanent). The exposed key
   **decrypts the committed `config/credentials.yml.enc`**, leaking `secret_key_base` + the Google OAuth
   `client_id`/`client_secret`. Treat all of these as compromised and rotate. See **B0**.
@@ -111,17 +111,17 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
 - [ ] **B1. Set the real container image name + namespace in `config/deploy.yml`**
   - **Type:** config
   - **Files:** `config/deploy.yml:5`
-  - **Why:** `image` is the unnamespaced `lite_docker_registry` (line 5). On any authenticated registry (ghcr.io, Docker Hub, …)
+  - **Why:** `image` is the unnamespaced `lite_registry` (line 5). On any authenticated registry (ghcr.io, Docker Hub, …)
     the image MUST be `<namespace>/<name>` or `kamal deploy` tags/pushes to a path you cannot write to → push 401/404.
     This is the *container image* registry (where Kamal stores the built app image), NOT the Docker-registry app this
     project IS — do not confuse them.
   - **Steps:**
     1. Per **D6**, pick the container image registry.
-    2. Edit `config/deploy.yml:5`: `image: <REGISTRY_NAMESPACE>/lite_docker_registry` (ghcr.io → `image: <GH_ORG>/lite_docker_registry`;
-       Docker Hub → `image: <DOCKERHUB_USER>/lite_docker_registry`).
-    3. Keep `service: lite_docker_registry` on line 2 (controls container/Traefik names; no namespace needed).
-  - **Acceptance:** `kamal config | grep -E '^\s*image:'` shows `<REGISTRY_NAMESPACE>/lite_docker_registry` · after build,
-    `docker manifest inspect <registry.server>/<REGISTRY_NAMESPACE>/lite_docker_registry:<git-sha>` returns JSON.
+    2. Edit `config/deploy.yml:5`: `image: <REGISTRY_NAMESPACE>/lite_registry` (ghcr.io → `image: <GH_ORG>/lite_registry`;
+       Docker Hub → `image: <DOCKERHUB_USER>/lite_registry`).
+    3. Keep `service: lite_registry` on line 2 (controls container/Traefik names; no namespace needed).
+  - **Acceptance:** `kamal config | grep -E '^\s*image:'` shows `<REGISTRY_NAMESPACE>/lite_registry` · after build,
+    `docker manifest inspect <registry.server>/<REGISTRY_NAMESPACE>/lite_registry:<git-sha>` returns JSON.
   - **Depends on:** D6
 
 - [ ] **B2. Point `registry.server` at the real container registry and wire login creds**
@@ -515,7 +515,7 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
 - [ ] **H1. Size and document the single persistent volume (blobs + 4 SQLite DBs + upload sessions)**
   - **Type:** config/decision
   - **Files:** `config/deploy.yml:69-72`, `config/database.yml`, `config/cache.yml`, `config/application.rb:48`
-  - **Why:** Everything writable lives on ONE Docker volume `lite_docker_registry_storage:/rails/storage`: layer blobs, in-flight upload
+  - **Why:** Everything writable lives on ONE Docker volume `lite_registry_storage:/rails/storage`: layer blobs, in-flight upload
     bytes, and all four SQLite DBs. A full volume corrupts/aborts writes to cache, queue, AND cable at once — taking down job
     processing, Rack::Attack throttling (solid_cache), and ActionCable together.
   - **Steps:**
@@ -526,7 +526,7 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
     3. Volume size = `blob_growth(12mo) + sqlite_budget + upload_headroom + 30%`. Add the number + formula as a comment above the `volumes:` block.
     4. Bind-mount option: point at a partition you can grow (LVM/EBS); record the resize procedure.
   - **Acceptance:** `deploy.yml volumes:` has a comment stating the chosen size + formula · on the host
-    `docker volume inspect lite_docker_registry_storage` (or the bind partition) shows capacity >= budget · `df -h <mountpoint>` after a representative push run < 70% used.
+    `docker volume inspect lite_registry_storage` (or the bind partition) shows capacity >= budget · `df -h <mountpoint>` after a representative push run < 70% used.
   - **Depends on:** D2
 
 - [ ] **H2. Confirm persistent volume mount + storage layout, and that data survives a redeploy**
@@ -536,7 +536,7 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
     (`application.rb:48` `STORAGE_PATH` default `/rails/storage/registry`). If the volume is missing/not mounted, data is lost on
     every redeploy and SQLite writes go to the ephemeral container layer.
   - **Steps:**
-    1. Keep the named volume for single-node. For backups, consider a HOST bind path (`/srv/lite_docker_registry/storage:/rails/storage`)
+    1. Keep the named volume for single-node. For backups, consider a HOST bind path (`/srv/lite_registry/storage:/rails/storage`)
        owned by uid 1000 (`Dockerfile:66` runs `USER 1000:1000`).
     2. Leave `STORAGE_PATH` unset (default is on the mounted volume); only set it to relocate to a subdir of a mounted volume.
     3. Verify the mount + persistence (acceptance). Set up disk monitoring (H3) + the off-server backup (B18).
@@ -885,7 +885,7 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
     2. Ensure X-Forwarded-Proto is forwarded (B9 kamal-proxy or B11 Nginx) so assume_ssl/force_ssl behave.
     3. Add a static assertion test (mirroring the existing "no SameSite=None" static test) that `production.rb` contains uncommented `config.force_ssl = true`; keep the Secure-runtime test skipped/documented.
   - **Acceptance:** `bin/rails test test/integration/session_cookie_hygiene_test.rb` passes (HttpOnly + SameSite=Lax + new static
-    force_ssl assertion) · HTTPS deploy: `Set-Cookie` `_lite_docker_registry_session` carries `; secure; HttpOnly; SameSite=Lax` ·
+    force_ssl assertion) · HTTPS deploy: `Set-Cookie` `_lite_registry_session` carries `; secure; HttpOnly; SameSite=Lax` ·
     `curl -sI http://HOST/` → 301/308 to https while `/up` is NOT redirected.
   - **Depends on:** B10, D1
 
@@ -1064,7 +1064,7 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
   - **Steps:**
     1. Read-only, can run now: look for malformed digests in `blobs.digest`, `manifests.config_digest` and the layer
        digests inside manifest bodies (SEC-01 step 4). Record each malformed reference that was found in the backup
-       exceptions file (`BACKUP_EXCEPTIONS_FILE`, default `/etc/lite-docker-registry/backup-malformed-refs`; one
+       exceptions file (`BACKUP_EXCEPTIONS_FILE`, default `/etc/lite-registry/backup-malformed-refs`; one
        `{"repository": …, "manifest": …, "reference": …}` JSON object per line; see the header of `script/ops/backup.sh`
        and OPS-05 plan 4.3 and Q7), or `backup.sh` keeps failing.
     2. Read-only, can run now: recompute the digest of every stored blob and list mismatches (INT-09 step 3).
@@ -1251,7 +1251,7 @@ Do these in exactly this order. Admin needs no ordering: it follows `REGISTRY_AD
 
 1. **Pre-flight decisions (D1–D12).** Resolve at minimum TLS (D1), single-node (D2), anonymous-pull (D3), error sink (D4),
    image registry (D6). Record chosen values here.
-2. **Resolve `config/deploy.yml` scaffold placeholders.** `image: <REGISTRY_NAMESPACE>/lite_docker_registry` (B1); `registry.server` +
+2. **Resolve `config/deploy.yml` scaffold placeholders.** `image: <REGISTRY_NAMESPACE>/lite_registry` (B1); `registry.server` +
    `username` + `password` (B2); `servers.web: <REAL_HOST>` (B3); `builder.arch` matches the server (H22); add `env.clear` keys
    `REGISTRY_HOST`, `REGISTRY_ADMIN_EMAIL`, `SOLID_QUEUE_IN_PUMA: true` (present), `RAILS_MAX_THREADS`,
    `MAX_REQUEST_BODY: 0`, anonymous-pull, retention/disk as decided; add the `logging:` block (H7).
