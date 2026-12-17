@@ -391,6 +391,8 @@ Error mapping in `V2::BaseController#rescue_from`:
 
 Pagination for catalog and tag listing: `?n=100&last=<cursor>`, clamped to 1–1000, with a `Link: </v2/...>; rel="next"` header when more pages exist.
 
+Repository names support at most two segments (`name` or `namespace/name`). Names with three or more segments (e.g., `org/team/app`) are not supported.
+
 ### Three Upload Modes
 
 1. **Blob mount** (cross-repo blob reuse) — `POST /v2/<repo>/blobs/uploads?mount=<digest>&from=<source_repo>`. If `<source_repo>` references the blob and both the blob record and its file exist, the server returns `201` with a `Location` header and no data is transferred (`references_count` is counted later, by the manifest push); otherwise it starts a normal upload session.
