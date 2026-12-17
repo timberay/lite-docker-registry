@@ -161,9 +161,42 @@
 
 | 측정 | 일자 | 환경 | 결과 | 판정 |
 |---|---|---|---|---|
-| 익명 내려받기의 요청 순서와 실패 지점 (클라이언트·버전별) | — | — | — | — |
-| 업로드 중 디스크 사용량 (배포 구성별, 기준값·측정 간격 포함) | — | — | — | — |
+| 익명 내려받기의 요청 순서와 실패 지점 (클라이언트·버전별) | 2026-12-18 | Docker Compose와 Caddy의 평문 HTTP (하이퍼텍스트 전송 규약), 익명 내려받기 허용. 서버 커밋과 이미지 다이제스트는 아래에 기록 | 두 클라이언트 모두 접속 확인 뒤 빈 기본 인증으로 매니페스트를 요청해 401에서 중단 | Podman 6.2.1 기본 (라)·특권 재시도 (다), Skopeo 1.25.1 (다) |
+| 업로드 중 디스크 사용량 (배포 구성별, 기준값·측정 간격 포함) | 2026-12-18 | Caddy 앞단 Docker Compose 기본 및 임시 저장소 분리 구성. 동일 레이어 1,000,000,000바이트, 1초 간격 | 사용량 증가. 기본 공유 파일시스템 1,923,321,856바이트. 분리 구성의 임시 파일시스템 1,000,001,536바이트, 데이터 볼륨 파일시스템 1,872,003,072바이트 | 기본 구성의 위치별 값과 Kamal 앞단 프록시 미측정 |
 | 저장소 삭제 중 동시 쓰기의 지연·실패 (`RT-04`) | — | — | — | — |
+
+### RT-05 — 익명 내려받기
+
+이 절의 근거 파일은 `tmp/rt05/evidence/`에 있다.
+
+- 2026-12-18에 서버 커밋 `efbac5e866591435a1cd05aa83d79d083a9715af`를 Caddy 2.11.9가 앞단인 Docker Compose로 실행했다. `REGISTRY_ANONYMOUS_PULL=true`이며 시험 주소는 `http://caddy:18085`였다. 익명 매니페스트 조회의 200을 확인한 뒤 각 클라이언트에 빈 인증 파일을 사용했다. 근거는 `pull-environment.txt`와 `pull-seed-anon.http`다.
+- Podman 6.2.1의 이미지는 `quay.io/podman/stable@sha256:101e9b51a315c945d47329cce6adf233eef0fcc0837b88c4bfd499ad487f33d0`이었다. 기본 권한에서는 프로세스 복제 권한 오류(`cannot clone: Operation not permitted`, `cannot re-exec process`)로 기동 중 종료 코드 125를 반환했다. 관측된 요청은 없었고 판정은 **(라)**다. 해당 컨테이너만 `--privileged`로 다시 실행했다. 근거는 `podman-version.txt`, `podman-client.txt`, `podman-client-status.txt`, `podman-sequence.tsv`, `podman-capture.txt`다.
+- Skopeo 1.25.1의 이미지는 `quay.io/skopeo/stable@sha256:63a9cf9cc299bcf108647972be36e78afb5db09318382e6c9117966a5a315391`이었다. 근거는 `skopeo-version.txt`다.
+- Podman 특권 재시도와 Skopeo는 먼저 TLS(전송 계층 보안) 연결을 시도했다. 두 시도 모두 Caddy가 초기 연결 메시지에 평문 400을 응답한 뒤, 클라이언트가 새 연결에서 아래 순서로 평문 HTTP(하이퍼텍스트 전송 규약) 요청을 보냈다. 두 캡처의 커널 패킷 손실은 각각 0이었다. 근거는 클라이언트별 `-tls.tsv`, `-http.tsv`, `-tcpdump.txt`, `-capture.txt`이며 파일 이름의 접두사는 각각 `podman-privileged`와 `skopeo`다.
+
+| 클라이언트 | 순번 | 메서드 | 경로 | 인증 헤더 | 응답 |
+|---|---:|---|---|---|---:|
+| Podman 6.2.1 (특권 재시도) | 1 | GET | `/v2/` | 없음 | 401 |
+| Podman 6.2.1 (특권 재시도) | 2 | GET | `/v2/rt05/manifests/seed` | `Basic Og==` | 401 |
+| Skopeo 1.25.1 | 1 | GET | `/v2/` | 없음 | 401 |
+| Skopeo 1.25.1 | 2 | GET | `/v2/rt05/manifests/seed` | `Basic Og==` | 401 |
+
+두 클라이언트는 순번 2에서 멈췄고 블롭 요청은 없었다. 판정은 각각 **(다)**이며, 종료 코드는 Podman 특권 재시도 125, Skopeo 1이다. 근거는 `podman-privileged-sequence.tsv`, `podman-privileged-client-status.txt`, `podman-privileged-client.txt`와 `skopeo-sequence.tsv`, `skopeo-client-status.txt`, `skopeo-client.txt`다.
+
+### RT-05 — 업로드 중 디스크 사용량
+
+2026-12-18에 Docker 29.1.3과 Caddy 앞단의 Docker Compose에서 두 구성에 같은 1,000,000,000바이트 레이어를 올렸다. 앱의 실제 임시 경로는 두 구성 모두 `/tmp`였다. 전송 직전 기준값부터 업로드 확정 5초 뒤까지 앱 안에서 1초 간격으로 `df` 사용량을 기록했다. 두 구성 모두 블롭 `HEAD`가 200과 동일한 레이어 크기를 반환했다. 근거는 `docker-version.txt`, `disk-environment.txt`, `disk-layer.txt`, `disk-default-tmpdir.txt`, `disk-tmpfs-tmpdir.txt`, `disk-default-head.http`, `disk-tmpfs-head.http`다.
+
+- **기본 구성**의 `/tmp`는 컨테이너의 `overlay`에, `/rails/storage`는 호스트의 `ext4` 볼륨에 있었다. 두 호스트 경로를 읽기 전용으로 연결해 `findmnt -T`로 확인했으며, 쓰기 계층과 볼륨이 모두 `/dev/sda1`(장치 `8:1`)을 사용했다. 표에는 공유 파일시스템 전체의 값 한 건을 기록했다. 위치별 값은 공유 파일시스템에서 분리할 수 없어 **미측정**이다. 근거는 `disk-default-df-layout.txt`, `disk-default-upper-path.txt`, `disk-default-volume-path.txt`, `disk-default-host-mounts.txt`다.
+- **분리 구성**은 앱의 `/tmp`를 `1536m` 용량의 `tmpfs`(메모리 파일시스템)에 두었다. `/rails/storage`는 `/dev/sda1`의 `ext4`에 있었고, 각 경로의 장치 번호가 다르며 두 경로 모두 쓰기가 가능했다. 두 최고치는 서로 다른 시점에 기록됐으므로 각각 제시한다. 근거는 `disk-environment.txt`, `disk-tmpfs-df-layout.txt`, `disk-tmpfs-host-mounts.txt`, `disk-tmpfs-device-ids.txt`, `disk-tmpfs-writable.txt`, `disk-tmpfs-summary.txt`다.
+
+| 구성과 측정 위치 | 기준값(바이트) | 최고치(바이트) | 증가량(바이트) | 근거 파일 |
+|---|---:|---:|---:|---|
+| 기본 구성의 공유 파일시스템 전체 | 64,794,095,616 | 66,717,417,472 | 1,923,321,856 | `disk-default-summary.txt`, `disk-default-samples.tsv` |
+| 분리 구성의 앱 임시 파일시스템 | 0 | 1,000,001,536 | 1,000,001,536 | `disk-tmpfs-summary.txt`, `disk-tmpfs-samples.tsv` |
+| 분리 구성의 데이터 볼륨 파일시스템 | 64,793,407,488 | 66,665,410,560 | 1,872,003,072 | `disk-tmpfs-summary.txt`, `disk-tmpfs-samples.tsv` |
+
+Kamal 앞단 프록시의 임시 저장 위치는 Docker Compose만 시험했으므로 **미측정**이다. 1초보다 짧은 최고치는 놓칠 수 있다. 다른 쓰기 작업의 영향과 운영 중 동시 업로드가 차지하는 사용량은 이 측정에서 정확히 분리할 수 없다.
 
 ## 7. 공통 완료 기준
 
