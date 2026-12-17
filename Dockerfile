@@ -2,8 +2,8 @@
 # check=error=true
 
 # This Dockerfile is designed for production, not development. Use with Kamal or build'n'run by hand:
-# docker build -t lite_docker_registry .
-# docker run -d -p 80:80 -e RAILS_MASTER_KEY=<value from config/master.key> --name lite_docker_registry lite_docker_registry
+# docker build -t lite_registry .
+# docker run -d -p 80:80 -e RAILS_MASTER_KEY=<value from config/master.key> --name lite_registry lite_registry
 
 # For a containerized dev environment, see Dev Containers: https://guides.rubyonrails.org/getting_started_with_devcontainer.html
 
