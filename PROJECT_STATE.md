@@ -1,13 +1,16 @@
 # PROJECT_STATE
 
 > Lifecycle Stage: Launch (since 2026-12-07)
-> Last Updated: 2026-12-13T00:00:00+09:00 by Tonny Kim (session: docs-fix-doc-mismatch)
+> Last Updated: 2026-12-17T00:00:00+09:00 by Tonny Kim (session: rename-lite-registry)
 
 ## Current Phase
 Phase 6 — `lite-docker-registry-v3.1.0` released 2026-12-12 (SemVer MINOR: the
 `app_error` log line, `script/ops` host tools and a fuller 415 hint; no upgrade
 action; see `CHANGELOG.md` and `docs/INSTALL.md` → Upgrading → From 3.0.x to 3.1.0).
 Previous release: `lite-docker-registry-v3.0.0` (2026-12-10, SemVer MAJOR).
+Unreleased on `main`: the project is renamed to `lite-registry` (repository
+`timberay/lite-registry`, every runtime identifier); breaking, ships as
+`lite-registry-v4.0.0` (not tagged yet; see `CHANGELOG.md` → Unreleased).
 No active spec/plan; next feature cycle not started.
 
 ## Locked Decisions
@@ -25,6 +28,8 @@ See `docs/decisions/README.md` for the index. Locked entries appear here as one-
 - ADR-0009 — Global admin follows `REGISTRY_ADMIN_EMAIL` on every check (Accepted, 2026-12-13)
 
 ## Active Work
+- Tag and release `lite-registry-v4.0.0`; installs then follow docs/INSTALL.md →
+  Upgrading → From 3.x to 4.0.0 (data volume copy, systemd units, re-sign-in)
 - Deployed 2.x installs: apply the 3.0.0 upgrade checklist (docs/INSTALL.md → Upgrading → From 2.x to 3.0.0)
 - Verify real Google sign-in after deploy (omniauth 2.2.0 / oauth2 2.1.0 bump)
 - Existing 1.x Compose installs: migrate data volume (docs/INSTALL.md → Upgrading → From 1.x)
