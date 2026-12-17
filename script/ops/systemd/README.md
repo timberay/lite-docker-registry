@@ -8,9 +8,9 @@ fake webhook receiver.
 
 | Unit | Runs | Schedule (host local time) |
 |---|---|---|
-| `lite-docker-registry-backup` | `backup.sh` | daily 02:00 |
-| `lite-docker-registry-disk-monitor` | `disk_monitor.sh` | every 30 minutes (:00, :30) |
-| `lite-docker-registry-error-watch` | `error_watch.sh` | every 30 minutes (:00, :30) |
+| `lite-registry-backup` | `backup.sh` | daily 02:00 |
+| `lite-registry-disk-monitor` | `disk_monitor.sh` | every 30 minutes (:00, :30) |
+| `lite-registry-error-watch` | `error_watch.sh` | every 30 minutes (:00, :30) |
 
 ## Schedule notes
 
@@ -41,9 +41,9 @@ and `journalctl -u <unit>` still show the failure.
 1. Scripts (`backup.sh` calls `notify.sh` from its own folder):
 
    ```sh
-   install -d -m 0755 -o root -g root /usr/local/lib/lite-docker-registry
+   install -d -m 0755 -o root -g root /usr/local/lib/lite-registry
    install -m 0755 -o root -g root script/ops/notify.sh script/ops/backup.sh \
-     script/ops/disk_monitor.sh script/ops/error_watch.sh /usr/local/lib/lite-docker-registry/
+     script/ops/disk_monitor.sh script/ops/error_watch.sh /usr/local/lib/lite-registry/
    ```
 
 2. Root-only folders for secrets and state (also fixes the mode of existing
@@ -53,7 +53,7 @@ and `journalctl -u <unit>` still show the failure.
    log window:
 
    ```sh
-   install -d -m 0700 -o root -g root /etc/lite-docker-registry /var/lib/lite-docker-registry
+   install -d -m 0700 -o root -g root /etc/lite-registry /var/lib/lite-registry
    ```
 
 3. Webhook URL file and settings file, root-only. Each is created empty only
@@ -61,7 +61,7 @@ and `journalctl -u <unit>` still show the failure.
    owner and mode are then set on both either way, without touching the content:
 
    ```sh
-   for f in /etc/lite-docker-registry/webhook-url /etc/lite-docker-registry/ops.env; do
+   for f in /etc/lite-registry/webhook-url /etc/lite-registry/ops.env; do
      [ -e "$f" ] || install -m 0600 -o root -g root /dev/null "$f"
      chown root:root "$f"
      chmod 0600 "$f"
@@ -75,7 +75,7 @@ and `journalctl -u <unit>` still show the failure.
      fake receiver's address only, never a real messenger webhook:
 
      ```sh
-     printf '%s\n' 'http://127.0.0.1:<port>/hook' >/etc/lite-docker-registry/webhook-url
+     printf '%s\n' 'http://127.0.0.1:<port>/hook' >/etc/lite-registry/webhook-url
      ```
 
    - `ops.env`, read by all three units: one `NAME=value` per line (edit it
@@ -83,13 +83,13 @@ and `journalctl -u <unit>` still show the failure.
 
      - `APP_CONTAINER_FILTER` — a `docker ps --filter` expression; each run uses
        the newest running container it matches. Compose:
-       `name=^lite-docker-registry-app-1$`. Kamal: `label=service=lite_docker_registry`
+       `name=^lite-registry-app-1$`. Kamal: `label=service=lite_registry`
        (Kamal names the container `<service>-<role>-<version>`, new on every
        deploy, and labels it `service=<service>`; kamal 2.10.1
        `lib/kamal/configuration/role.rb:120`, `:209`). The Kamal filter is not
        measured yet; it is checked on the host after S1 confirms the deploy path.
      - `RESTIC_REPOSITORY`, `RESTIC_PASSWORD_FILE` (for example
-       `/etc/lite-docker-registry/restic-password`, mode 0600 root) — see the
+       `/etc/lite-registry/restic-password`, mode 0600 root) — see the
        header of `backup.sh`.
      - `DISK_TRANSIENT_GIB`, and `DOCKER_ROOT_TRANSIENT_GIB` or `STORAGE_DIR` when
        needed — see the header of `disk_monitor.sh`.
@@ -97,12 +97,12 @@ and `journalctl -u <unit>` still show the failure.
 5. Units:
 
    ```sh
-   install -m 0644 -o root -g root script/ops/systemd/lite-docker-registry-*.service \
-     script/ops/systemd/lite-docker-registry-*.timer /etc/systemd/system/
+   install -m 0644 -o root -g root script/ops/systemd/lite-registry-*.service \
+     script/ops/systemd/lite-registry-*.timer /etc/systemd/system/
    systemctl daemon-reload
-   systemctl enable --now lite-docker-registry-backup.timer \
-     lite-docker-registry-disk-monitor.timer lite-docker-registry-error-watch.timer
-   systemctl list-timers 'lite-docker-registry-*'
+   systemctl enable --now lite-registry-backup.timer \
+     lite-registry-disk-monitor.timer lite-registry-error-watch.timer
+   systemctl list-timers 'lite-registry-*'
    ```
 
 Run a unit by hand with `systemctl start <unit>.service`, never by calling
@@ -112,18 +112,18 @@ would not exclude a timer run.
 ## Remove
 
 ```sh
-systemctl disable --now lite-docker-registry-backup.timer \
-  lite-docker-registry-disk-monitor.timer lite-docker-registry-error-watch.timer
-systemctl stop lite-docker-registry-backup.service \
-  lite-docker-registry-disk-monitor.service lite-docker-registry-error-watch.service
-rm /etc/systemd/system/lite-docker-registry-{backup,disk-monitor,error-watch}.{service,timer}
+systemctl disable --now lite-registry-backup.timer \
+  lite-registry-disk-monitor.timer lite-registry-error-watch.timer
+systemctl stop lite-registry-backup.service \
+  lite-registry-disk-monitor.service lite-registry-error-watch.service
+rm /etc/systemd/system/lite-registry-{backup,disk-monitor,error-watch}.{service,timer}
 systemctl daemon-reload
-systemctl reset-failed 'lite-docker-registry-*'
-rm -r /usr/local/lib/lite-docker-registry
-systemctl list-timers --all 'lite-docker-registry-*'      # expect 0 timers
-systemctl list-unit-files 'lite-docker-registry-*'        # expect 0 unit files
+systemctl reset-failed 'lite-registry-*'
+rm -r /usr/local/lib/lite-registry
+systemctl list-timers --all 'lite-registry-*'      # expect 0 timers
+systemctl list-unit-files 'lite-registry-*'        # expect 0 unit files
 ```
 
-`/etc/lite-docker-registry` (webhook URL, restic password, settings) and
-`/var/lib/lite-docker-registry` (backup success time, alert states) stay; remove
+`/etc/lite-registry` (webhook URL, restic password, settings) and
+`/var/lib/lite-registry` (backup success time, alert states) stay; remove
 them only when the host stops running the registry for good.

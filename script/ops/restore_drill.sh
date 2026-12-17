@@ -23,7 +23,7 @@
 #   DRILL_LOCK_DIR          folder of the per-port lock files, default /run/lock
 #
 # One drill per drill address: a run holds an exclusive lock (flock) on
-# $DRILL_LOCK_DIR/lite-docker-registry-restore-drill-<port>.lock from before the
+# $DRILL_LOCK_DIR/lite-registry-restore-drill-<port>.lock from before the
 # image reference check to the end of cleanup. A run that cannot take it stops
 # at once (exit 1) without touching anything, cleanup included. The drill address
 # 127.0.0.1:<port> is for drills only: nothing outside a drill may create image
@@ -86,7 +86,7 @@
 # secret values.
 set -euo pipefail
 
-exceptions_file=${BACKUP_EXCEPTIONS_FILE:-/etc/lite-docker-registry/backup-malformed-refs}
+exceptions_file=${BACKUP_EXCEPTIONS_FILE:-/etc/lite-registry/backup-malformed-refs}
 snapshot=${DRILL_SNAPSHOT:-latest}
 
 if [ "$#" -ne 4 ]; then
@@ -117,7 +117,7 @@ read -r pat_email pat_token <"$pat_file" || true
 
 # Taken before anything else is touched; held until the process exits.
 lock_dir=${DRILL_LOCK_DIR:-/run/lock}
-lock_file=$lock_dir/lite-docker-registry-restore-drill-$port.lock
+lock_file=$lock_dir/lite-registry-restore-drill-$port.lock
 mkdir -p "$lock_dir" || die "creating $lock_dir failed"
 exec 9>>"$lock_file" || die "opening $lock_file failed"
 flock -n 9 || die "another restore drill on $registry is running ($lock_file)"

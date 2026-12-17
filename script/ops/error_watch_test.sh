@@ -14,11 +14,11 @@ here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 watch="$here/error_watch.sh"
 run_id=${ERROR_WATCH_TEST_RUN_ID:-$(date +%s%N)-$$}
-image=lite-docker-registry-error-watch-test:$run_id
-container=lite-docker-registry-error-watch-test-$run_id
+image=lite-registry-error-watch-test:$run_id
+container=lite-registry-error-watch-test-$run_id
 # Not created by the test's own run: they must survive its cleanup.
-bystander_tag=lite-docker-registry-error-watch-test:$run_id-bystander
-bystander=lite-docker-registry-error-watch-test-$run_id-bystander
+bystander_tag=lite-registry-error-watch-test:$run_id-bystander
+bystander=lite-registry-error-watch-test-$run_id-bystander
 work=$(mktemp -d)
 receiver_pid=""
 image_built=0
@@ -388,8 +388,8 @@ fi
 # A run whose names already exist stops without touching them. Here the
 # names of a second run are taken in advance (owned by this run).
 child_id=$run_id-child
-child_tag=lite-docker-registry-error-watch-test:$child_id-bystander
-child_container=lite-docker-registry-error-watch-test-$child_id-bystander
+child_tag=lite-registry-error-watch-test:$child_id-bystander
+child_container=lite-registry-error-watch-test-$child_id-bystander
 docker tag "$image" "$child_tag"
 own_tags+=("$child_tag")
 container_ids+=("$(docker create --name "$child_container" "$child_tag")")

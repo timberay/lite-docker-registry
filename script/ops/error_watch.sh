@@ -4,7 +4,7 @@
 # Read-only: it reads the container log and the queue DB, never writes them.
 #
 # Usage: error_watch.sh <container>
-#   container  the running app container (Compose: lite-docker-registry-app-1)
+#   container  the running app container (Compose: lite-registry-app-1)
 #
 # Checks, each sent through notify.sh under its own check name:
 #   app-errors    app_error lines (config/initializers/error_log.rb) logged
@@ -51,10 +51,10 @@
 #
 # Environment:
 #   ERROR_WATCH_STATE_DIR  log window record and the container ID last warned
-#     about as a replacement (default /var/lib/lite-docker-registry/error-watch)
+#     about as a replacement (default /var/lib/lite-registry/error-watch)
 #   NOTIFY_WEBHOOK_FILE, NOTIFY_STATE_DIR  passed on to notify.sh; a
 #     replacement run removes app-container.state from NOTIFY_STATE_DIR
-#     (default /var/lib/lite-docker-registry/notify)
+#     (default /var/lib/lite-registry/notify)
 #
 # Exit status: 0 all read and sent; 1 a read or send failed (the other checks
 # still run); 2 usage error. Needs bash, docker and python3 on the host and
@@ -62,7 +62,7 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-state_dir=${ERROR_WATCH_STATE_DIR:-/var/lib/lite-docker-registry/error-watch}
+state_dir=${ERROR_WATCH_STATE_DIR:-/var/lib/lite-registry/error-watch}
 queue_db=/rails/storage/production_queue.sqlite3
 gc_max_age=3600
 
@@ -120,7 +120,7 @@ if container_id=$(docker inspect --type container --format '{{.Id}}' "$container
       read -r notified <"$notified_file" || true
     fi
     if [ "$notified" != "$container_id" ]; then
-      rm -f "${NOTIFY_STATE_DIR:-/var/lib/lite-docker-registry/notify}/app-container.state"
+      rm -f "${NOTIFY_STATE_DIR:-/var/lib/lite-registry/notify}/app-container.state"
     fi
     notify app-container warning "container replaced (now ${container_id:0:12}), so the previous container's log after $(date -u -d "@${last_ns:0:${#last_ns}-9}" +%FT%TZ) may not have been collected" || container_sent=$?
     if [ "$container_sent" -eq 0 ]; then

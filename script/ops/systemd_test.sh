@@ -30,8 +30,8 @@ run_id=$(python3 -I -c 'import secrets; print(secrets.token_hex(4))')
 container=ldr-systemd-test-$run_id
 image=restic/rest-server:0.14.0
 user_units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
-units=(lite-docker-registry-backup lite-docker-registry-disk-monitor
-  lite-docker-registry-error-watch)
+units=(lite-registry-backup lite-registry-disk-monitor
+  lite-registry-error-watch)
 work=$(mktemp -d)
 root=$work/root
 receiver_pid="" container_id="" installed=0
@@ -97,19 +97,19 @@ uninstall() {
   done
   remove_made
   systemctl --user daemon-reload
-  systemctl --user reset-failed 'lite-docker-registry-*' || true
+  systemctl --user reset-failed 'lite-registry-*' || true
   installed=0
 }
 
 # Refuse to start when any unit of the same name exists for this user: a unit
-# file or drop-in folder (also the lite-docker-registry-.<type>.d prefix one) in
+# file or drop-in folder (also the lite-registry-.<type>.d prefix one) in
 # any user unit folder (systemd reports drop-ins only for units that have a
 # unit file), or a unit systemd has loaded or that is active.
 mapfile -t unit_paths < <(systemd-analyze --user unit-paths)
 for u in "${units[@]}"; do
   for dir in "${unit_paths[@]}"; do
     for f in "$dir/$u.service" "$dir/$u.timer" "$dir/$u.service.d" "$dir/$u.timer.d" \
-      "$dir/lite-docker-registry-.service.d" "$dir/lite-docker-registry-.timer.d"; do
+      "$dir/lite-registry-.service.d" "$dir/lite-registry-.timer.d"; do
       if [ -e "$f" ] || [ -L "$f" ]; then
         echo "$f already exists; not touching it"
         exit 1
@@ -127,8 +127,8 @@ done
 
 # Self-check of the refusal above: with an existing drop-in folder a second run
 # must stop before touching anything, and the drop-in must stay as it was.
-make_dir "$user_units/lite-docker-registry-backup.timer.d"
-keep="$user_units/lite-docker-registry-backup.timer.d/keep.conf"
+make_dir "$user_units/lite-registry-backup.timer.d"
+keep="$user_units/lite-registry-backup.timer.d/keep.conf"
 keep_text='[Timer]
 # not made by the test run under check'
 printf '%s\n' "$keep_text" >"$keep"
@@ -142,12 +142,12 @@ remove_made
 
 # The scripts at their host paths, for verify and (rewritten) for the run.
 # verify --root also needs systemd's own units and the /bin/sh the units call.
-install -d "$root/usr/local/lib/lite-docker-registry" "$root/etc/systemd/system" \
+install -d "$root/usr/local/lib/lite-registry" "$root/etc/systemd/system" \
   "$root/usr/lib/systemd" "$root/bin"
 cp -a /usr/lib/systemd/system "$root/usr/lib/systemd/"
 cp -L /bin/sh "$root/bin/sh"
 install -m 0755 "$here"/notify.sh "$here"/backup.sh "$here"/disk_monitor.sh \
-  "$here"/error_watch.sh "$root/usr/local/lib/lite-docker-registry/"
+  "$here"/error_watch.sh "$root/usr/local/lib/lite-registry/"
 unit_files=()
 for u in "${units[@]}"; do
   install -m 0644 "$units_src/$u.service" "$units_src/$u.timer" "$root/etc/systemd/system/"
@@ -170,10 +170,10 @@ touch "$work/received"
 container_id=$(docker run -d --name "$container" --entrypoint sleep "$image" 600)
 
 # Install steps of README.md with every host path moved under $root.
-install -d -m 0700 "$root/etc/lite-docker-registry" "$root/var/lib/lite-docker-registry"
+install -d -m 0700 "$root/etc/lite-registry" "$root/var/lib/lite-registry"
 (umask 077 && printf 'http://127.0.0.1:%s/hook\n' "$(cat "$work/port")" \
-  >"$root/etc/lite-docker-registry/webhook-url")
-(umask 077 && cat >"$root/etc/lite-docker-registry/ops.env" <<EOF
+  >"$root/etc/lite-registry/webhook-url")
+(umask 077 && cat >"$root/etc/lite-registry/ops.env" <<EOF
 APP_CONTAINER_FILTER=name=^$container\$
 DISK_TRANSIENT_GIB=0
 DISK_WARN_PCT=1
@@ -182,12 +182,12 @@ STORAGE_DIR=$root/storage
 DOCKER_ROOT=$root/storage
 RESTIC_REPOSITORY=$work/no-restic-repository
 RESTIC_PASSWORD_FILE=$work/no-restic-password
-NOTIFY_WEBHOOK_FILE=$root/etc/lite-docker-registry/webhook-url
-NOTIFY_STATE_DIR=$root/var/lib/lite-docker-registry/notify
-BACKUP_EXCEPTIONS_FILE=$root/etc/lite-docker-registry/backup-malformed-refs
-BACKUP_LAST_SUCCESS_FILE=$root/var/lib/lite-docker-registry/backup-last-success
-DB_SIZE_LOG_FILE=$root/var/lib/lite-docker-registry/db-size.log
-ERROR_WATCH_STATE_DIR=$root/var/lib/lite-docker-registry/error-watch
+NOTIFY_WEBHOOK_FILE=$root/etc/lite-registry/webhook-url
+NOTIFY_STATE_DIR=$root/var/lib/lite-registry/notify
+BACKUP_EXCEPTIONS_FILE=$root/etc/lite-registry/backup-malformed-refs
+BACKUP_LAST_SUCCESS_FILE=$root/var/lib/lite-registry/backup-last-success
+DB_SIZE_LOG_FILE=$root/var/lib/lite-registry/db-size.log
+ERROR_WATCH_STATE_DIR=$root/var/lib/lite-registry/error-watch
 EOF
 )
 make_dir "$user_units"
@@ -197,9 +197,9 @@ installed=1
 for u in "${units[@]}"; do
   for ext in service timer; do
     made+=("$user_units/$u.$ext")
-    sed -e "s#/usr/local/lib/lite-docker-registry#$root/usr/local/lib/lite-docker-registry#g" \
-      -e "s#/etc/lite-docker-registry#$root/etc/lite-docker-registry#g" \
-      -e "s#/var/lib/lite-docker-registry#$root/var/lib/lite-docker-registry#g" \
+    sed -e "s#/usr/local/lib/lite-registry#$root/usr/local/lib/lite-registry#g" \
+      -e "s#/etc/lite-registry#$root/etc/lite-registry#g" \
+      -e "s#/var/lib/lite-registry#$root/var/lib/lite-registry#g" \
       "$units_src/$u.$ext" >"$user_units/$u.$ext"
   done
 done
@@ -211,9 +211,9 @@ next() { # next <unit>: the timer's next run, local time HH:MM:SS
   usec=$(systemctl --user show -P NextElapseUSecRealtime "$1.timer")
   date -d "$usec" +%T
 }
-check "backup timer next runs at 02:00:00 ($(next lite-docker-registry-backup))" \
-  test "$(next lite-docker-registry-backup)" = 02:00:00
-for u in lite-docker-registry-disk-monitor lite-docker-registry-error-watch; do
+check "backup timer next runs at 02:00:00 ($(next lite-registry-backup))" \
+  test "$(next lite-registry-backup)" = 02:00:00
+for u in lite-registry-disk-monitor lite-registry-error-watch; do
   t=$(next "$u")
   check "$u timer next runs on the hour or half hour ($t)" \
     test "${t#*:}" = 00:00 -o "${t#*:}" = 30:00
@@ -245,19 +245,19 @@ install -d "$root/storage"
 for db in production production_cache production_queue production_cable; do
   : >"$root/storage/$db.sqlite3"
 done
-date +%s >"$root/var/lib/lite-docker-registry/backup-last-success"
-systemctl --user start lite-docker-registry-disk-monitor.service || true
+date +%s >"$root/var/lib/lite-registry/backup-last-success"
+systemctl --user start lite-registry-disk-monitor.service || true
 check "disk monitor's clean run is alerted ok" \
   wait_for '\[disk-monitor-run\] OK: .*success (exit status 0)'
 check "disk monitor's own alert arrives" wait_for '\[disk-volume\] CRITICAL'
 
 uninstall
 check "no unit file or drop-in left in $user_units" \
-  sh -c "! ls -d '$user_units'/lite-docker-registry-* 2>/dev/null | grep -q ."
+  sh -c "! ls -d '$user_units'/lite-registry-* 2>/dev/null | grep -q ."
 check "no timer left (list-timers --all)" \
-  sh -c "systemctl --user list-timers --all 'lite-docker-registry-*' | grep -qx '0 timers listed.'"
+  sh -c "systemctl --user list-timers --all 'lite-registry-*' | grep -qx '0 timers listed.'"
 check "no unit file left (list-unit-files)" \
-  sh -c "systemctl --user list-unit-files 'lite-docker-registry-*' | grep -qx '0 unit files listed.'"
+  sh -c "systemctl --user list-unit-files 'lite-registry-*' | grep -qx '0 unit files listed.'"
 
 if [ "$failures" -ne 0 ]; then
   echo "$failures check(s) failed; alerts received:"

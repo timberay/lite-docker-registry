@@ -25,15 +25,15 @@
 #   DISK_TRANSIENT_GIB         required, whole GiB, no default (see above)
 #   DOCKER_ROOT_TRANSIENT_GIB  required only when Docker root is a separate file system
 #   STORAGE_DIR                host path of the storage volume (default
-#                              /var/lib/docker/volumes/lite_docker_registry_storage/_data;
+#                              /var/lib/docker/volumes/lite_registry_storage/_data;
 #                              Compose prefixes the volume with its project name)
 #   DOCKER_ROOT                default /var/lib/docker
 #   DISK_WARN_PCT, DISK_CRIT_PCT  default 80, 90
 #   BACKUP_LAST_SUCCESS_FILE   Unix epoch seconds on one line, written by the backup
-#                              (default /var/lib/lite-docker-registry/backup-last-success)
+#                              (default /var/lib/lite-registry/backup-last-success)
 #   BACKUP_MAX_AGE_HOURS       default 26
 #   DB_SIZE_LOG_FILE           "<YYYY-MM-DD> production=<bytes> production_cache=..." per date
-#                              (default /var/lib/lite-docker-registry/db-size.log)
+#                              (default /var/lib/lite-registry/db-size.log)
 #   NOTIFY_WEBHOOK_FILE, NOTIFY_STATE_DIR  passed through to notify.sh
 #
 # Exit status: 0 all alerts sent or not needed; 1 an alert failed to send;
@@ -43,14 +43,14 @@ set -euo pipefail
 export LC_ALL=C
 
 here=$(cd "$(dirname "$0")" && pwd)
-storage_dir=${STORAGE_DIR:-/var/lib/docker/volumes/lite_docker_registry_storage/_data}
+storage_dir=${STORAGE_DIR:-/var/lib/docker/volumes/lite_registry_storage/_data}
 docker_root=${DOCKER_ROOT:-/var/lib/docker}
 warn_pct=${DISK_WARN_PCT:-80}
 crit_pct=${DISK_CRIT_PCT:-90}
 transient_gib=${DISK_TRANSIENT_GIB:-}
-backup_file=${BACKUP_LAST_SUCCESS_FILE:-/var/lib/lite-docker-registry/backup-last-success}
+backup_file=${BACKUP_LAST_SUCCESS_FILE:-/var/lib/lite-registry/backup-last-success}
 backup_max_age_hours=${BACKUP_MAX_AGE_HOURS:-26}
-db_size_log=${DB_SIZE_LOG_FILE:-/var/lib/lite-docker-registry/db-size.log}
+db_size_log=${DB_SIZE_LOG_FILE:-/var/lib/lite-registry/db-size.log}
 gib=1073741824
 
 die() {

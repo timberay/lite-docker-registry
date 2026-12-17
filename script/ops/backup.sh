@@ -50,9 +50,9 @@
 # Environment:
 #   RESTIC_REPOSITORY, RESTIC_PASSWORD_FILE and other restic variables (required;
 #                         keep them in a root-only file)
-#   BACKUP_EXCEPTIONS_FILE    default /etc/lite-docker-registry/backup-malformed-refs
-#   BACKUP_LAST_SUCCESS_FILE  default /var/lib/lite-docker-registry/backup-last-success
-#   BACKUP_LOCK_FILE          default /run/lock/lite-docker-registry-backup.lock
+#   BACKUP_EXCEPTIONS_FILE    default /etc/lite-registry/backup-malformed-refs
+#   BACKUP_LAST_SUCCESS_FILE  default /var/lib/lite-registry/backup-last-success
+#   BACKUP_LOCK_FILE          default /run/lock/lite-registry-backup.lock
 #   NOTIFY_WEBHOOK_FILE, NOTIFY_STATE_DIR  passed to notify.sh
 #
 # Runs as root on the host (it reads the storage volume). Exit status: 0 backup
@@ -61,8 +61,8 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-exceptions_file=${BACKUP_EXCEPTIONS_FILE:-/etc/lite-docker-registry/backup-malformed-refs}
-last_success_file=${BACKUP_LAST_SUCCESS_FILE:-/var/lib/lite-docker-registry/backup-last-success}
+exceptions_file=${BACKUP_EXCEPTIONS_FILE:-/etc/lite-registry/backup-malformed-refs}
+last_success_file=${BACKUP_LAST_SUCCESS_FILE:-/var/lib/lite-registry/backup-last-success}
 staging=/rails/storage/backup-staging
 dbs=(production production_cache production_queue production_cable)
 
@@ -81,7 +81,7 @@ fail() {
 
 # Take the lock before anything that touches the staging folder, so a run that
 # cannot get it leaves the running one alone.
-lock_file=${BACKUP_LOCK_FILE:-/run/lock/lite-docker-registry-backup.lock}
+lock_file=${BACKUP_LOCK_FILE:-/run/lock/lite-registry-backup.lock}
 mkdir -p "$(dirname "$lock_file")" || fail "creating the folder of $lock_file failed"
 exec 9>>"$lock_file" || fail "opening $lock_file failed"
 flock -n 9 || fail "another backup run is still in progress"

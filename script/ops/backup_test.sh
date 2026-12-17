@@ -132,10 +132,10 @@ m2_digest="sha256:$(printf 'm2' | sha256sum | cut -d' ' -f1)"
 export BACKUP_LOCK_FILE="$work/backup.lock"
 # The default lock is one fixed path per host, whatever the container.
 # shellcheck disable=SC2016 # the line is matched literally
-if grep -qxF 'lock_file=${BACKUP_LOCK_FILE:-/run/lock/lite-docker-registry-backup.lock}' "$backup"; then
-  pass "default lock is /run/lock/lite-docker-registry-backup.lock"
+if grep -qxF 'lock_file=${BACKUP_LOCK_FILE:-/run/lock/lite-registry-backup.lock}' "$backup"; then
+  pass "default lock is /run/lock/lite-registry-backup.lock"
 else
-  fail "default lock is /run/lock/lite-docker-registry-backup.lock"
+  fail "default lock is /run/lock/lite-registry-backup.lock"
 fi
 
 received() { wc -l <"$work/received" | tr -d ' '; }

@@ -14,15 +14,15 @@
 # next run. Body is {"text": "[<check>] <STATE>: <message>"} (Slack, Google Chat).
 #
 # Environment (defaults are the host paths):
-#   NOTIFY_WEBHOOK_FILE  webhook URL file, root-only (default /etc/lite-docker-registry/webhook-url)
-#   NOTIFY_STATE_DIR     last-sent state per check (default /var/lib/lite-docker-registry/notify)
+#   NOTIFY_WEBHOOK_FILE  webhook URL file, root-only (default /etc/lite-registry/webhook-url)
+#   NOTIFY_STATE_DIR     last-sent state per check (default /var/lib/lite-registry/notify)
 #
 # Exit status: 0 sent or not needed; 1 send failed; 2 usage error or missing/empty URL file.
 # Needs bash, curl, flock (util-linux) and python3 (JSON encoding).
 set -euo pipefail
 
-webhook_file=${NOTIFY_WEBHOOK_FILE:-/etc/lite-docker-registry/webhook-url}
-state_dir=${NOTIFY_STATE_DIR:-/var/lib/lite-docker-registry/notify}
+webhook_file=${NOTIFY_WEBHOOK_FILE:-/etc/lite-registry/webhook-url}
+state_dir=${NOTIFY_STATE_DIR:-/var/lib/lite-registry/notify}
 resend_after=86400
 
 usage() {
