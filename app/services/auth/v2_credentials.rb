@@ -6,7 +6,7 @@ module Auth
   # env under a non-HTTP_ key (so a client cannot supply it); later calls in
   # the same request reuse it instead of authenticating again.
   module V2Credentials
-    ENV_KEY = "lite_docker_registry.v2_credentials".freeze
+    ENV_KEY = "lite_registry.v2_credentials".freeze
 
     # @param request [ActionDispatch::Request]
     # @return [Auth::PatAuthenticator::Result, nil] nil when credentials are
