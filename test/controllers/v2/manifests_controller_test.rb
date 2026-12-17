@@ -999,6 +999,48 @@ class V2::ManifestsControllerTest < ActionDispatch::IntegrationTest
     assert_equal [ "v1", nil ], PullEvent.order(:id).pluck(:tag_name)
   end
 
+  # --- RT-01: non-ASCII and invalid UTF-8 manifest payloads ---
+
+  test "PUT /v2/:name/manifests/:reference stores and returns manifest with non-ASCII annotations verbatim" do
+    payload = JSON.parse(@manifest_payload).merge(
+      "mediaType" => "application/vnd.oci.image.manifest.v1+json",
+      "annotations" => { "org.opencontainers.image.title" => "한국어 이미지" }
+    ).to_json.b
+    expected_digest = DigestCalculator.compute(payload)
+
+    put "/v2/#{@repo_name}/manifests/v1.0.0",
+        params: payload,
+        headers: { "CONTENT_TYPE" => "application/vnd.oci.image.manifest.v1+json" }.merge(basic_auth_for)
+
+    assert_response 201
+    put_digest = response.headers["Docker-Content-Digest"]
+    assert_equal expected_digest, put_digest
+
+    get "/v2/#{@repo_name}/manifests/v1.0.0",
+        headers: { "HTTP_ACCEPT" => "application/vnd.oci.image.manifest.v1+json" }
+
+    assert_response 200
+    assert_equal payload, response.body.b
+    assert_equal put_digest, response.headers["Docker-Content-Digest"]
+    assert_equal expected_digest, response.headers["Docker-Content-Digest"]
+  end
+
+  test "PUT /v2/:name/manifests/:reference rejects invalid UTF-8 bytes with 400 MANIFEST_INVALID" do
+    invalid_payload = JSON.parse(@manifest_payload).merge(
+      "mediaType" => "application/vnd.oci.image.manifest.v1+json",
+      "annotations" => { "org.opencontainers.image.title" => "__INVALID_UTF8__" }
+    ).to_json.b.sub("__INVALID_UTF8__".b, "\xFF".b)
+
+    assert_no_difference "Manifest.count" do
+      put "/v2/#{@repo_name}/manifests/v1.0.0",
+          params: invalid_payload,
+          headers: { "CONTENT_TYPE" => "application/vnd.oci.image.manifest.v1+json" }.merge(basic_auth_for)
+    end
+
+    assert_response 400
+    assert_equal "MANIFEST_INVALID", JSON.parse(response.body)["errors"][0]["code"]
+  end
+
   private
 
   def add_pull_event(manifest)

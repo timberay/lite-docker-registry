@@ -14,6 +14,12 @@ the prefix is `lite-registry-`. Entries for the next release collect under
   the manifests table for every image config blob. The migration runs at boot
   (`db:prepare`); no upgrade action.
 
+### Fixes
+
+- `PUT /v2/<name>/manifests/<reference>` stores and returns manifests containing
+  non-ASCII UTF-8 characters (for example in annotations) instead of failing with
+  `500`; invalid UTF-8 bytes are rejected with `400 MANIFEST_INVALID`.
+
 ## lite-registry-v4.0.0 — 2026-12-17
 
 ### ⚠️ Breaking changes

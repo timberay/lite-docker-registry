@@ -20,6 +20,9 @@ class ManifestProcessor
   end
 
   def call(repo_name, reference, content_type, payload, actor:, owner_identity: nil)
+    payload = payload.dup.force_encoding(Encoding::UTF_8)
+    raise Registry::ManifestInvalid, "manifest is not valid UTF-8" unless payload.valid_encoding?
+
     # Checked before anything is written: a digest reference must name the
     # exact bytes being stored.
     digest_reference = self.class.digest_reference?(reference)
