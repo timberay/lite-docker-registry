@@ -233,9 +233,14 @@ docker compose up --no-start                  # create the new, empty volumes
 docker run --rm \
   -v lite-docker-registry_lite_docker_registry_storage:/from:ro \
   -v lite-registry_lite_registry_storage:/to \
-  alpine cp -a /from/. /to/
-./install.sh
+  alpine cp -a /from/. /to/ &&
+./install.sh                                  # runs only when the copy succeeded
 ```
+
+**Copy failed (for example, the disk filled up)?** The new volume holds a partial
+copy. Free the space, run `docker compose down` and
+`docker volume rm lite-registry_lite_registry_storage`, then run the commands above
+again from the third one on.
 
 **Already started 4.0.0 without the copy?** Do not copy over the databases it
 created. Run `docker compose down` and
@@ -266,7 +271,7 @@ mv /var/lib/lite-docker-registry /var/lib/lite-registry
 ```
 
 In `/etc/lite-registry/ops.env`, set `APP_CONTAINER_FILTER` to
-`name=^lite-registry-app-1$` (Compose) and correct every path that holds the old
+`name=^lite-registry-app-1$` (Compose) or `label=service=lite_registry` (Kamal) and correct every path that holds the old
 folder or volume name (`RESTIC_PASSWORD_FILE`, `STORAGE_DIR`). Leave
 `RESTIC_REPOSITORY` and the password as they are: the backups stay in the same
 repository. Once the new stack runs, install the `lite-registry-*` units with the *Install* steps of
