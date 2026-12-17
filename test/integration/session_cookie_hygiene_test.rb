@@ -12,11 +12,11 @@ require "test_helper"
 # session security posture and should be reviewed, not silently relaxed.
 class SessionCookieHygieneTest < ActionDispatch::IntegrationTest
   # Discover the configured session cookie name (Rails default is
-  # "_<app_name>_session"; for this app it's "_lite_docker_registry_session").
+  # "_<app_name>_session"; for this app it's "_lite_registry_session").
   SESSION_KEY = Rails.application.config.session_options[:key].freeze
 
   test "session cookie name follows the app module name" do
-    assert_equal "_lite_docker_registry_session", SESSION_KEY
+    assert_equal "_lite_registry_session", SESSION_KEY
   end
 
   # Returns the raw Set-Cookie line for the session cookie, or nil if absent.
