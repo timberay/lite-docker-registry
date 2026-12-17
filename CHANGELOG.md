@@ -6,6 +6,14 @@ first. The 2.0.0 to 3.1.0 tags keep the `lite-docker-registry-` prefix; from 4.0
 the prefix is `lite-registry-`. Entries for the next release collect under
 `## Unreleased` until it is tagged.
 
+## Unreleased
+
+### Changes
+
+- `manifests.config_digest` is indexed, so the orphaned-blob cleanup no longer scans
+  the manifests table for every image config blob. The migration runs at boot
+  (`db:prepare`); no upgrade action.
+
 ## lite-registry-v4.0.0 — 2026-12-17
 
 ### ⚠️ Breaking changes
