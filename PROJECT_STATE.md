@@ -1,7 +1,7 @@
 # PROJECT_STATE
 
 > Lifecycle Stage: Launch (since 2026-12-07)
-> Last Updated: 2026-12-17T00:00:00+09:00 by Tonny Kim (session: rename-lite-registry)
+> Last Updated: 2026-12-18T15:20:00+09:00 by Tonny Kim (session: runtime-issues-rt)
 
 ## Current Phase
 Phase 6 — `lite-registry-v4.0.0` released 2026-12-17 (SemVer MAJOR: the project is
@@ -9,7 +9,9 @@ renamed to `lite-registry`, repository `timberay/lite-registry`, with every runt
 identifier; global admin follows `REGISTRY_ADMIN_EMAIL`; see `CHANGELOG.md` and
 `docs/INSTALL.md` → Upgrading → From 3.x to 4.0.0).
 Previous release: `lite-docker-registry-v3.1.0` (2026-12-12, SemVer MINOR).
-No active spec/plan; next feature cycle not started.
+Runtime issues RT-01–RT-08 are done and unreleased (2026-12-18; `CHANGELOG.md` → Unreleased;
+design `docs/designs/2026-12-17-runtime-issues-design.md`, tasks
+`docs/tasks/2026-12-17-runtime-issues-task.md`). No open task; next feature cycle not started.
 
 ## Locked Decisions
 See `docs/decisions/README.md` for the index. Locked entries appear here as one-line pointers.
@@ -38,6 +40,10 @@ See `docs/decisions/README.md` for the index. Locked entries appear here as one-
   production data checks (SEC-01 steps 4–5, INT-09 step 3)
 - Pre-existing risk recorded, not fixed: Compose path cuts downloads slower than
   ~270 KiB/s via Puma's fixed 10-second write timeout
+- Recorded by the RT work, not fixed: the largest production repository size is unconfirmed
+  (RT-04 was measured at assumed sizes); web repository deletion can still fail on
+  `pull_events`/`tags` rows that point at another repository's manifest (unchanged behavior);
+  RT-02's two error paths have no test
 
 ## Open Questions
 (none)

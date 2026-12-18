@@ -3,9 +3,9 @@ PIPELINE PHASES — feature-request keyword detected.
 For new feature work, six phases — do NOT skip:
   1. /office-hours              (Product discovery)
   2. /plan-eng-review           (Architecture)
-  3. /superpowers:brainstorming (Tech design)
-  4. /superpowers:writing-plans (Task breakdown)
-  5. /superpowers:executing-plans + /superpowers:test-driven-development (Execute)
+  3. /herdr-task-plan (Tech design)
+  4. /herdr-task-plan (Task breakdown)
+  5. /herdr-task-run (Execute, failing test first per task)
   6. /review → /ship → /land-and-deploy → /document-release
 
 Skip only for bug fixes, refactors, or small tweaks.

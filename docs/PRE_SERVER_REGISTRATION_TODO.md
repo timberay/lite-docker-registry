@@ -1191,6 +1191,10 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
     `Docker-Content-Digest` on manifest/blob responses, correct `Location` on upload POST/PUT. A round-trip can pass with Docker yet fail Podman/containerd/Skopeo.
   - **Steps:** Add checklist steps asserting `curl -sI` of a manifest returns the correct vnd media type + `Docker-Content-Digest`, and an upload POST returns 202 with a `Location` header; optionally run `skopeo copy`/`crane pull` against the live host.
   - **Acceptance:** manifest GET headers + upload POST `Location`/202 verified; optional `skopeo`/`crane` succeed.
+  - **Progress (2026-12-18):** ✅ Podman 6.2.1 (run with `--privileged`) and Skopeo 1.25.1 completed a pull without login
+    against Docker Compose with Caddy over plain HTTP, anonymous pull on, after ADR-0010
+    (`docs/designs/2026-12-17-runtime-issues-design.md` section 6; `docs/decisions/ADR-0010-empty-basic-credentials-for-anonymous-pulls.md`).
+    Open: the header checks above, and the same pull against the live host.
   - **Depends on:** B12.
 
 - [ ] **M13. Secret rotation runbook (master.key, Google client_secret, KAMAL_REGISTRY_PASSWORD, PATs).**

@@ -6,11 +6,11 @@
 
 New feature work flows through six phases: four design phases (1–4) that separate product, architecture, technical design, and task breakdown, followed by execution (5) and ship (6). Do NOT skip phases. A `UserPromptSubmit` hook reminds you when a feature request is detected.
 
-> **Skill prerequisites.** Phases 3, 4, and 5 use **superpowers** skills which the template installer auto-installs (`superpowers:brainstorming`, `:writing-plans`, `:executing-plans`, `:test-driven-development`). Phases 1, 2, and 6 use **gstack** skills (`/office-hours`, `/plan-eng-review`, `/review`, `/ship`, `/land-and-deploy`, `/document-release`) which the installer **only verifies** — it expects gstack to be pre-installed at `~/.agents/skills/gstack/` or legacy `~/.claude/skills/gstack/`. If gstack is missing, either install it separately (see your team's gstack onboarding) or substitute the listed skill with manual product/architecture/release notes; the phase boundaries themselves still apply.
+> **Skill prerequisites.** Phases 3, 4, and 5 use the **Herdr task skills** (`/herdr-task-plan`, `/herdr-task-run`). They are user-global skills (`~/.agents/skills/`), not installed by the template installer, and run only inside Herdr (`HERDR_ENV=1`). Where they are unavailable, do the same phases by hand and keep the same output paths. Phases 1, 2, and 6 use **gstack** skills (`/office-hours`, `/plan-eng-review`, `/review`, `/ship`, `/land-and-deploy`, `/document-release`) which the installer **only verifies** — it expects gstack to be pre-installed at `~/.agents/skills/gstack/` or legacy `~/.claude/skills/gstack/`. If gstack is missing, either install it separately (see your team's gstack onboarding) or substitute the listed skill with manual product/architecture/release notes; the phase boundaries themselves still apply.
 
 ### Design phases (1–4)
 
-> **Output directories**: Phase 1 and 2 are gstack skills; their outputs live under `~/.gstack/projects/<slug>/designs/` (per-developer, not committed). Phase 3 and 4 are superpowers skills; their outputs live in-repo under `docs/superpowers/` and ARE committed.
+> **Output directories**: Phase 1 and 2 are gstack skills; their outputs live under `~/.gstack/projects/<slug>/designs/` (per-developer, not committed). Phase 3, 4, and 5 outputs live in-repo under `docs/research/`, `docs/designs/`, `docs/tasks/`, and `docs/prompts/` and ARE committed. `docs/superpowers/` holds the specs and plans written before 2026-12-17; they are kept as history and not updated.
 
 #### Phase 1 — Product Decision
 - **Skill**: `/office-hours` (gstack)
@@ -25,23 +25,24 @@ New feature work flows through six phases: four design phases (1–4) that separ
 - **Forbidden**: file-level plan, task IDs, code snippets
 
 #### Phase 3 — Technical Design
-- **Skill**: `/superpowers:brainstorming`
+- **Skill**: `/herdr-task-plan` (survey → direction → design document)
 - **Answers**: framework patterns, concurrency, caching, test strategy (see `STACK.md` for the language-specific concerns)
 - **Input**: Phase 1 + Phase 2 docs (do not re-debate)
-- **Output**: `docs/superpowers/specs/<YYYY-MM-DD>-<feature>-design.md`
+- **Output**: `docs/designs/<YYYY-MM-DD>-<topic>-design.md` (survey notes, when written, in `docs/research/<YYYY-MM-DD>-<topic>-plan.md`)
 - **Forbidden**: product re-debate, system boundary re-debate
 
 #### Phase 4 — Task Breakdown
-- **Skill**: `/superpowers:writing-plans`
+- **Skill**: `/herdr-task-plan` (task breakdown; the same run as Phase 3)
 - **Input**: Phase 3 doc (primary), Phase 1/2 (reference)
-- **Output**: `docs/superpowers/plans/<YYYY-MM-DD>-<feature>.md`
+- **Output**: `docs/tasks/<YYYY-MM-DD>-<topic>-task.md` — a task table with ID, task, completion criteria, prerequisites, and completion date
 
 ### Execution phases (5–6)
 
 #### Phase 5 — Execute
-- **Skills**: `/superpowers:executing-plans` (drives the plan) + `/superpowers:test-driven-development` (per task)
-- **Input**: Phase 4 plan
-- **Forbidden**: implementing tasks not in the plan; if scope changes, return to Phase 4 and update the plan first
+- **Skill**: `/herdr-task-run <task document> <scope>` — per task: brief → failing test first → implementation → full verification (`bin/ci`) → independent review → mark done and commit
+- **Input**: Phase 4 task document
+- **Output**: one brief per task in `docs/prompts/<YYYY-MM-DD>-<ID>-<topic>.md`; `[x]` and the completion date in the task table
+- **Forbidden**: implementing tasks not in the task document; if scope changes, return to Phase 4 and update the task document first
 
 #### Phase 6 — Review → Ship → Deploy → Document
 Run in this order; each gates the next:
@@ -80,8 +81,8 @@ six-phase pipeline at these points:
 |---|---|
 | 1 (Product) | On completion: `/decide` to capture WHAT/WHY as an ADR. The Phase 1 design doc itself stays under `~/.gstack/`, but the decision is preserved in-repo. |
 | 2 (Architecture) | On completion: `/decide` for each major architectural choice (data flow, module boundaries, technology selection). |
-| 3 (Technical Design) | Record the spec path in PROJECT_STATE.md "Current Phase / Active Spec" via `/state-sync` after writing the spec. |
-| 4 (Task Breakdown) | Record the plan path in PROJECT_STATE.md "Current Phase / Active Plan" via `/state-sync`. |
+| 3 (Technical Design) | Record the design document path in PROJECT_STATE.md "Current Phase / Active Spec" via `/state-sync` after writing it. |
+| 4 (Task Breakdown) | Record the task document path in PROJECT_STATE.md "Current Phase / Active Plan" via `/state-sync`. |
 | 5 (Execute) | `/state-sync` at logical checkpoints — not per task (too noisy), but when a substantial block of tasks lands. |
 | 6 (Ship) | After merge: `/state-sync` to clear the shipped item from "Active Work". If the shipped work locked any new technical choices, run `/decide` to capture them. |
 
