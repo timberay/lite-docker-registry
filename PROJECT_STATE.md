@@ -18,12 +18,13 @@ See `docs/decisions/README.md` for the index. Locked entries appear here as one-
 - ADR-0001 — Quality gates owned by pre-commit + local `bin/ci`; no GitHub CI (Accepted)
 - ADR-0002 — Pre-commit excludes encrypted credentials, gates rubocop on the bundle (Accepted)
 - ADR-0003 — Transition lifecycle stage from Setup to Launch (Accepted, 2026-12-07)
-- ADR-0004 — Challenge the registry ping so `docker login` and `docker push` work with anonymous pull on (Accepted, 2026-12-08)
+- ADR-0004 — Challenge the registry ping so `docker login` and `docker push` work with anonymous pull on (Superseded by ADR-0010, 2026-12-08)
 - ADR-0005 — Retention deletes a tag only when the tag's own last push is older than the window (Accepted, 2026-12-10)
 - ADR-0006 — GC keeps a tagless manifest for 24 hours after it lost its last tag (Accepted, 2026-12-10)
 - ADR-0007 — A tag-reference manifest DELETE removes only that tag (Accepted, 2026-12-10)
 - ADR-0008 — Web read pages require sign-in when anonymous pull is off (Accepted, 2026-12-10)
 - ADR-0009 — Global admin follows `REGISTRY_ADMIN_EMAIL` on every check (Accepted, 2026-12-13)
+- ADR-0010 — Treat empty Basic credentials as absent for anonymous pulls (Accepted, 2026-12-18)
 
 ## Active Work
 - Deployed 3.x installs: apply the 4.0.0 upgrade (docs/INSTALL.md → Upgrading →

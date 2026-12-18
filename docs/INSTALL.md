@@ -341,10 +341,11 @@ with `REGISTRY_ANONYMOUS_PULL=true`: those users must `docker login` once per
 host. Anonymous HTTP reads (`curl`, the catalog and tag lists) keep working. Update
 any monitor that expects `GET /v2/` → `200` to expect `401`.
 
-**Clients with a stale or revoked token saved?** A request that sends
-credentials is now always verified, so it gets `401` even on an anonymous read
-endpoint instead of being served anonymously. Run `docker login` again with a
-valid token. Removing the saved credentials does not help Docker with the
+**Clients with a stale or revoked token saved?** On eligible anonymous reads,
+a Basic `Authorization` header with both username and password empty is treated
+as absent. All other supplied `Authorization` headers are verified, so stale
+or revoked tokens get `401` even on an anonymous read endpoint. Run `docker login`
+again with a valid token. Removing the saved credentials does not help Docker with the
 legacy image store: an unauthenticated `GET /v2/` returns `401` (see above).
 The other anonymous read endpoints (catalog, tags, manifests, blobs) stay
 allowed without credentials when `REGISTRY_ANONYMOUS_PULL=true`.

@@ -66,9 +66,10 @@ class AnonymousPullRegressionTest < ActionDispatch::IntegrationTest
     assert_response :ok
   end
 
-  # --- Supplied credentials are always judged (delete-auth.DA6) ---
-  # Anonymous reads skip authentication only when no Authorization header is
-  # present; falling back to anonymous would hide a client's stale credentials.
+  # --- Supplied credentials are judged except Basic with empty username and password (delete-auth.DA6) ---
+  # Anonymous reads skip authentication only when the Authorization header is
+  # absent or contains Basic credentials with both username and password empty.
+  # All other headers are verified, including stale or invalid credentials.
 
   test "GET /v2/:name/manifests/:ref with invalid credentials 401 + Basic challenge" do
     get "/v2/#{@repo.name}/manifests/#{@tag.name}",
@@ -146,5 +147,161 @@ class AnonymousPullRegressionTest < ActionDispatch::IntegrationTest
     end
     event = PullEvent.order(:occurred_at).last
     assert_equal "10.0.0.42", event.remote_ip
+  end
+
+  # --- Empty Basic credentials (RT-06) ---
+
+  test "GET /v2/:name/manifests/:ref with empty Basic credentials matches anonymous aggregation" do
+    path = "/v2/#{@repo.name}/manifests/#{@tag.name}"
+    first_pull_at = Time.current.change(usec: 0)
+    travel_to first_pull_at do
+      assert_no_difference -> { PullEvent.count } do
+        assert_difference -> { @manifest.reload.pull_count }, 1 do
+          get path
+          assert_response :ok
+        end
+      end
+      assert_equal first_pull_at, @manifest.reload.last_pulled_at
+    end
+
+    second_pull_at = first_pull_at + 1.minute
+    travel_to second_pull_at do
+      assert_no_changes -> { PersonalAccessToken.order(:id).pluck(:last_used_at) } do
+        assert_no_difference -> { PullEvent.count } do
+          assert_difference -> { @manifest.reload.pull_count }, 1 do
+            get path, headers: { "Authorization" => "Basic Og==" }
+            assert_equal "Basic Og==", request.authorization
+            assert_response :ok
+            assert_nil controller.current_user
+            assert_nil controller.current_pat
+          end
+        end
+      end
+      assert_equal second_pull_at, @manifest.reload.last_pulled_at
+    end
+  end
+
+  test "GET /v2/:name/manifests/:ref with lowercase basic scheme 200" do
+    get "/v2/#{@repo.name}/manifests/#{@tag.name}", headers: { "Authorization" => "basic Og==" }
+    assert_response :ok
+  end
+
+  test "GET /v2/:name/manifests/:ref with uppercase BASIC scheme 200" do
+    get "/v2/#{@repo.name}/manifests/#{@tag.name}", headers: { "Authorization" => "BASIC Og==" }
+    assert_response :ok
+  end
+
+  test "HEAD /v2/:name/manifests/:ref with empty Basic credentials matches anonymous HEAD" do
+    path = "/v2/#{@repo.name}/manifests/#{@manifest.digest}"
+    @manifest.update!(pull_count: 1, last_pulled_at: 1.day.ago)
+
+    [ {}, { "Authorization" => "Basic Og==" } ].each do |headers|
+      assert_no_changes -> { PersonalAccessToken.order(:id).pluck(:last_used_at) } do
+        assert_no_changes -> { @manifest.reload.last_pulled_at } do
+          assert_no_difference [ -> { @manifest.reload.pull_count }, -> { PullEvent.count } ] do
+            head path, headers: headers
+            assert_equal headers["Authorization"], request.authorization if headers.present?
+            assert_response :ok
+            assert_nil controller.current_user
+            assert_nil controller.current_pat
+          end
+        end
+      end
+    end
+  end
+
+  test "GET /v2/:name/tags/list with empty Basic credentials 200" do
+    get "/v2/#{@repo.name}/tags/list", headers: { "Authorization" => "Basic Og==" }
+    assert_response :ok
+  end
+
+  test "GET /v2/:name/manifests/:ref with two separator spaces 401" do
+    get "/v2/#{@repo.name}/manifests/#{@tag.name}", headers: { "Authorization" => "Basic  Og==" }
+    assert_equal "Basic  Og==", request.authorization
+    assert_response :unauthorized
+  end
+
+  test "GET /v2/:name/manifests/:ref with tab separator 401" do
+    get "/v2/#{@repo.name}/manifests/#{@tag.name}", headers: { "Authorization" => "Basic\tOg==" }
+    assert_equal "Basic\tOg==", request.authorization
+    assert_response :unauthorized
+  end
+
+  test "GET /v2/:name/manifests/:ref with trailing space 401" do
+    get "/v2/#{@repo.name}/manifests/#{@tag.name}", headers: { "Authorization" => "Basic Og== " }
+    assert_equal "Basic Og== ", request.authorization
+    assert_response :unauthorized
+  end
+
+  test "GET /v2/:name/manifests/:ref with missing Base64 padding 401" do
+    get "/v2/#{@repo.name}/manifests/#{@tag.name}", headers: { "Authorization" => "Basic Og" }
+    assert_response :unauthorized
+  end
+
+  test "GET /v2/:name/manifests/:ref with invalid Base64 character 401" do
+    get "/v2/#{@repo.name}/manifests/#{@tag.name}", headers: { "Authorization" => "Basic Og==!" }
+    assert_response :unauthorized
+  end
+
+  test "GET /v2/:name/manifests/:ref with only password empty 401" do
+    get "/v2/#{@repo.name}/manifests/#{@tag.name}", headers: { "Authorization" => "Basic dTo=" }
+    assert_response :unauthorized
+  end
+
+  test "GET /v2/:name/manifests/:ref with only username empty 401" do
+    get "/v2/#{@repo.name}/manifests/#{@tag.name}", headers: { "Authorization" => "Basic OnA=" }
+    assert_response :unauthorized
+  end
+
+  test "GET /v2/:name/manifests/:ref with two decoded colons 401" do
+    get "/v2/#{@repo.name}/manifests/#{@tag.name}", headers: { "Authorization" => "Basic Ojo=" }
+    assert_response :unauthorized
+  end
+
+  test "GET /v2/ with empty Basic credentials 401 + Basic challenge" do
+    get "/v2/", headers: { "Authorization" => "Basic Og==" }
+    assert_response :unauthorized
+    assert_match %r{\ABasic realm="[^"]+"}, response.headers["WWW-Authenticate"]
+  end
+
+  test "PUT /v2/:name/manifests/:ref with empty Basic credentials 401 + Basic challenge" do
+    put "/v2/#{@repo.name}/manifests/newtag",
+        params: "{}",
+        headers: { "CONTENT_TYPE" => "application/vnd.docker.distribution.manifest.v2+json", "Authorization" => "Basic Og==" }
+    assert_response :unauthorized
+    assert_match %r{\ABasic realm="[^"]+"}, response.headers["WWW-Authenticate"]
+  end
+
+  test "when anonymous_pull_enabled=false, GET manifests with empty Basic credentials 401" do
+    Rails.configuration.x.registry.anonymous_pull_enabled = false
+    get "/v2/#{@repo.name}/manifests/#{@tag.name}", headers: { "Authorization" => "Basic Og==" }
+    assert_response :unauthorized
+  end
+
+  test "GET /v2/:name/manifests/:ref with a revoked token 401" do
+    get "/v2/#{@repo.name}/manifests/#{@tag.name}",
+        headers: basic_auth_for(pat_raw: TONNY_REVOKED_RAW, email: "tonny@timberay.com")
+    assert_response :unauthorized
+  end
+
+  test "GET /v2/:name/manifests/:ref with an expired token 401" do
+    get "/v2/#{@repo.name}/manifests/#{@tag.name}",
+        headers: basic_auth_for(pat_raw: TONNY_EXPIRED_RAW, email: "tonny@timberay.com")
+    assert_response :unauthorized
+  end
+
+  test "GET /v2/:name/manifests/:ref with a mismatched email 401" do
+    get "/v2/#{@repo.name}/manifests/#{@tag.name}",
+        headers: basic_auth_for(pat_raw: TONNY_CLI_RAW, email: "someone-else@timberay.com")
+    assert_response :unauthorized
+  end
+
+  test "GET /v2/:name/manifests/:ref with invalid credentials 401 after empty Basic credentials succeed" do
+    path = "/v2/#{@repo.name}/manifests/#{@tag.name}"
+    get path, headers: { "Authorization" => "Basic Og==" }
+    assert_response :ok
+
+    get path, headers: basic_auth_for(pat_raw: "oprk_bogus_token", email: "tonny@timberay.com")
+    assert_response :unauthorized
   end
 end

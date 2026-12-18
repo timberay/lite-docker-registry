@@ -1,6 +1,6 @@
 # ADR-0004: Challenge the registry ping so `docker login` and `docker push` work with anonymous pull on
 
-- **Status:** Accepted
+- **Status:** Superseded by ADR-0010
 - **Date:** 2026-12-08
 - **Supersedes:** (none)
 - **Superseded by:** (none)

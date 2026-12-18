@@ -16,6 +16,9 @@ the prefix is `lite-registry-`. Entries for the next release collect under
 
 ### Fixes
 
+- On eligible anonymous reads, Basic authorization with both username and
+  password empty is treated as absent. All other supplied `Authorization`
+  headers are verified.
 - `PUT /v2/<name>/manifests/<reference>` stores and returns manifests containing
   non-ASCII UTF-8 characters (for example in annotations) instead of failing with
   `500`; invalid UTF-8 bytes are rejected with `400 MANIFEST_INVALID`.

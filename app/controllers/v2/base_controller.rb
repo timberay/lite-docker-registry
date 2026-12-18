@@ -46,13 +46,20 @@ class V2::BaseController < ActionController::API
     %w[blobs show]
   ].freeze
 
-  # A supplied Authorization header is always judged: falling back to
-  # anonymous would report success to a client with stale credentials.
+  # Basic credentials with an empty username and password are treated as absent.
+  # All other supplied Authorization headers are verified.
   def anonymous_pull_allowed?
     return false unless Rails.configuration.x.registry.anonymous_pull_enabled
     return false unless request.get? || request.head?
-    return false if request.authorization.present?
+    return false if request.authorization.present? && !empty_basic_credentials?
     ANONYMOUS_PULL_ENDPOINTS.include?([ controller_name, action_name ])
+  end
+
+  def empty_basic_credentials?
+    scheme, _, credentials = request.authorization.partition(" ")
+    scheme.casecmp("Basic") == 0 && Base64.strict_decode64(credentials) == ":"
+  rescue ArgumentError
+    false
   end
 
   def authenticate_v2_basic!
