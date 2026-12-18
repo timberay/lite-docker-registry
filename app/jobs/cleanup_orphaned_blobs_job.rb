@@ -7,6 +7,7 @@ class CleanupOrphanedBlobsJob < ApplicationJob
     cleanup_orphaned_blobs
     cleanup_orphaned_manifests
     cleanup_stale_upload_sessions
+    blob_store.cleanup_stale_temp_files
   end
 
   private

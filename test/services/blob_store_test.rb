@@ -296,6 +296,63 @@ class BlobStoreTest < ActiveSupport::TestCase
     assert_equal [], store.cleanup_stale_uploads
   end
 
+  def make_temp_blob(at:)
+    digest = "sha256:ab#{'0' * 62}"
+    path = "#{store.path_for(digest)}.#{SecureRandom.hex(8)}.tmp"
+    FileUtils.mkdir_p(File.dirname(path))
+    File.write(path, "partial blob")
+    File.utime(at.to_time, at.to_time, path)
+    path
+  end
+
+  test "cleanup_stale_temp_files removes and counts a 25-hour-old temp file" do
+    travel_to Time.utc(2026, 12, 7, 12) do
+      stale = make_temp_blob(at: 25.hours.ago)
+
+      assert_equal 1, store.cleanup_stale_temp_files
+      assert_not File.exist?(stale)
+    end
+  end
+
+  test "cleanup_stale_temp_files keeps a new temp file" do
+    travel_to Time.utc(2026, 12, 7, 12) do
+      fresh = make_temp_blob(at: Time.current)
+
+      assert_equal 0, store.cleanup_stale_temp_files
+      assert File.exist?(fresh)
+    end
+  end
+
+  test "cleanup_stale_temp_files preserves an old published blob and its contents" do
+    travel_to Time.utc(2026, 12, 7, 12) do
+      content = "published blob"
+      digest = DigestCalculator.compute(content)
+      store.put(digest, StringIO.new(content))
+      path = store.path_for(digest)
+      File.utime(25.hours.ago.to_time, 25.hours.ago.to_time, path)
+
+      assert_equal 0, store.cleanup_stale_temp_files
+      assert_equal content, File.binread(path)
+    end
+  end
+
+  test "cleanup_stale_temp_files keeps a temp file exactly 24 hours old and removes one a second older" do
+    travel_to Time.utc(2026, 12, 7, 12) do
+      exact = make_temp_blob(at: 24.hours.ago)
+      stale = make_temp_blob(at: 24.hours.ago - 1.second)
+
+      assert_equal 1, store.cleanup_stale_temp_files
+      assert File.exist?(exact)
+      assert_not File.exist?(stale)
+    end
+  end
+
+  test "cleanup_stale_temp_files returns 0 when there is no blobs directory" do
+    travel_to Time.utc(2026, 12, 7, 12) do
+      assert_equal 0, store.cleanup_stale_temp_files
+    end
+  end
+
   test "cleanup_stale_uploads re-checks activity right before deleting" do
     travel_to Time.utc(2026, 12, 7, 12) do
       uuid = make_session(started: 25.hours.ago)

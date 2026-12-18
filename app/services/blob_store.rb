@@ -139,6 +139,24 @@ class BlobStore
     end
   end
 
+  # Removes blob temporary files older than max_age and returns the count deleted.
+  def cleanup_stale_temp_files(max_age: UPLOAD_TTL)
+    cutoff = max_age.ago
+    Dir.glob("blobs/*/*/*.tmp", base: @root_path).count do |relative_path|
+      path = File.join(@root_path, relative_path)
+      stat = File.lstat(path)
+      next false unless stat.file? && stat.mtime < cutoff
+
+      File.delete(path)
+      true
+    rescue Errno::ENOENT
+      false
+    rescue SystemCallError => e
+      Rails.logger.warn("BlobStore: could not remove stale temp file #{path}: #{e.message}")
+      false
+    end
+  end
+
   private
 
   def upload_dir(uuid)

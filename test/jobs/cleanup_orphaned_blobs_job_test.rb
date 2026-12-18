@@ -685,6 +685,24 @@ class CleanupOrphanedBlobsJobTest < ActiveJob::TestCase
     assert_not BlobUpload.exists?(upload.id)
   end
 
+  test "perform removes stale blob temp files and keeps new ones" do
+    travel_to Time.utc(2026, 12, 7, 12) do
+      target = @blob_store.path_for("sha256:ab#{'0' * 62}")
+      stale = "#{target}.#{SecureRandom.hex(8)}.tmp"
+      fresh = "#{target}.#{SecureRandom.hex(8)}.tmp"
+      FileUtils.mkdir_p(File.dirname(target))
+      File.write(stale, "partial blob")
+      File.write(fresh, "partial blob")
+      File.utime(25.hours.ago.to_time, 25.hours.ago.to_time, stale)
+      File.utime(Time.current.to_time, Time.current.to_time, fresh)
+
+      CleanupOrphanedBlobsJob.perform_now
+
+      assert File.exist?(fresh), "fresh blob temp file should be preserved"
+      assert_not File.exist?(stale), "stale blob temp file should be removed"
+    end
+  end
+
   private
 
   # Moves a tagless manifest's grace start past Manifest::UNTAGGED_GRACE_PERIOD.

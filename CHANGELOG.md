@@ -19,6 +19,8 @@ the prefix is `lite-registry-`. Entries for the next release collect under
 - `PUT /v2/<name>/manifests/<reference>` stores and returns manifests containing
   non-ASCII UTF-8 characters (for example in annotations) instead of failing with
   `500`; invalid UTF-8 bytes are rejected with `400 MANIFEST_INVALID`.
+- The cleanup job removes temporary blob files left by forced termination during
+  finalization once they are older than 24 hours. No upgrade action is required.
 
 ## lite-registry-v4.0.0 — 2026-12-17
 
