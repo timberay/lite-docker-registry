@@ -42,7 +42,8 @@ See `docs/decisions/README.md` for the index. Locked entries appear here as one-
   ~270 KiB/s via Puma's fixed 10-second write timeout
 - Recorded by the RT work, not fixed: the largest production repository size is unconfirmed
   (RT-04 was measured at assumed sizes); web repository deletion can still fail on
-  `pull_events`/`tags` rows that point at another repository's manifest (unchanged behavior);
+  `pull_events` rows that point at another repository's manifest (unchanged behavior), and
+  it may leave `untagged_at` unset when it removes a tag that points at another repository's manifest;
   RT-02's two error paths have no test
 
 ## Open Questions

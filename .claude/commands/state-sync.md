@@ -53,7 +53,7 @@ When `--stage` is provided, run "Stage transition mode" (below) **after** Step 1
    - `git log --oneline -10` for recent commits
    - `git status` for uncommitted changes
    - Files mentioned/edited in the current conversation
-   - Active spec/plan files: `ls docs/superpowers/specs/ docs/superpowers/plans/` if they exist
+   - Active design/task files: `ls docs/designs/ docs/tasks/` if they exist
    - Latest ADR (from `docs/decisions/README.md`)
 
 3. **Propose updates to each section:**

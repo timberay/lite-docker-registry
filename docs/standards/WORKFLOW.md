@@ -28,7 +28,7 @@ New feature work flows through six phases: four design phases (1–4) that separ
 - **Skill**: `/herdr-task-plan` (survey → direction → design document)
 - **Answers**: framework patterns, concurrency, caching, test strategy (see `STACK.md` for the language-specific concerns)
 - **Input**: Phase 1 + Phase 2 docs (do not re-debate)
-- **Output**: `docs/designs/<YYYY-MM-DD>-<topic>-design.md` (survey notes, when written, in `docs/research/<YYYY-MM-DD>-<topic>-plan.md`)
+- **Output**: `docs/designs/<YYYY-MM-DD>-<topic>-design.md` (survey notes, when written, in `docs/research/<YYYY-MM-DD>-<topic>.md`)
 - **Forbidden**: product re-debate, system boundary re-debate
 
 #### Phase 4 — Task Breakdown
@@ -41,7 +41,7 @@ New feature work flows through six phases: four design phases (1–4) that separ
 #### Phase 5 — Execute
 - **Skill**: `/herdr-task-run <task document> <scope>` — per task: brief → failing test first → implementation → full verification (`bin/ci`) → independent review → mark done and commit
 - **Input**: Phase 4 task document
-- **Output**: one brief per task in `docs/prompts/<YYYY-MM-DD>-<ID>-<topic>.md`; `[x]` and the completion date in the task table
+- **Output**: briefs in `docs/prompts/<YYYY-MM-DD>-<ID>-<topic>.md` (the first briefs, `RT-01.md`, `RT-03.md`, and `RT-08.md`, predate this naming); `[x]` and the completion date in the task table
 - **Forbidden**: implementing tasks not in the task document; if scope changes, return to Phase 4 and update the task document first
 
 #### Phase 6 — Review → Ship → Deploy → Document

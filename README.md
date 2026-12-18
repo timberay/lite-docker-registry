@@ -493,7 +493,7 @@ Blob storage uses reference counting:
 
 Web UI tag deletion and a registry `DELETE /v2/:name/manifests/<tag>` only destroy the `Tag` row — the corresponding `Manifest` is left for the orphan sweep. A manifest without tags is kept for 24 hours (`Manifest::UNTAGGED_GRACE_PERIOD`) counted from `manifests.untagged_at`: the time its last tag was deleted or moved to another manifest, or, for a manifest pushed by digest only, the time it was stored. The sweep re-checks the tags and the grace under the repository lock. Within the grace the manifest can still be pulled by digest and re-tagged by pushing it again. To delete an image right away, delete it by digest.
 
-Other sweeps handled by the same job: upload sessions with no new chunk for 24 hours (or none since the session started), directory and `BlobUpload` row together.
+Other sweeps handled by the same job: upload sessions with no new chunk for 24 hours (or none since the session started), directory and `BlobUpload` row together; and blob temporary files (`blobs/*/*/*.tmp`) older than 24 hours, which a forced stop during upload finalization can leave behind.
 
 ---
 

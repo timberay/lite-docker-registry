@@ -56,7 +56,7 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
   + shared upload storage. Confirm **single-node** for launch, or scope the migration separately.
 - [ ] **D3 — Anonymous (public) pull on/off.** `REGISTRY_ANONYMOUS_PULL` defaults to **`"true"` = world-readable**
   (`config/initializers/registry.rb:4`). Decide PUBLIC (leave true, but complete the write-amplification + GET-throttle
-  tasks) or PRIVATE (`false`). Either way `GET /v2/` answers 401 without credentials (ADR-0004, 2026-12-08), so an
+  tasks) or PRIVATE (`false`). Either way `GET /v2/` answers 401 without credentials (ADR-0010; first decided in ADR-0004, 2026-12-08), so an
   anonymous `docker pull` from Docker with the legacy image store needs `docker login`; anonymous HTTP reads stay open when true.
 - [ ] **D4 — Error/exception sink + log retention.** Pick Sentry (recommended) / Honeybadger / Rollbar / lograge-only.
   Today 500s are invisible (STDOUT info only, no reporter). Decide the sink, the env var name (e.g. `SENTRY_DSN`), and
@@ -801,7 +801,7 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
     1. Per **D3**: add `REGISTRY_ANONYMOUS_PULL: false` (private) or `REGISTRY_ANONYMOUS_PULL: true` (public intent explicit) to `deploy.yml` env.clear.
     2. If public, complete H6 (write amplification) and decide H18 (GET throttle).
   - **Acceptance:** `kamal app exec 'bin/rails runner "puts Rails.configuration.x.registry.anonymous_pull_enabled"'` prints the intended boolean ·
-    false → `curl -si https://<REGISTRY_DNS_NAME>/v2/<repo>/tags/list` returns 401 + `WWW-Authenticate: Basic`; valid `-u <email>:<PAT>` → 200 · true → same unauthenticated curl returns 200 (`GET /v2/` itself answers 401 either way, ADR-0004).
+    false → `curl -si https://<REGISTRY_DNS_NAME>/v2/<repo>/tags/list` returns 401 + `WWW-Authenticate: Basic`; valid `-u <email>:<PAT>` → 200 · true → same unauthenticated curl returns 200 (`GET /v2/` itself answers 401 either way, ADR-0010).
   - **Depends on:** D3
 
 - [ ] **H16. CODE: Boot-time validation of `REGISTRY_ADMIN_EMAIL` in production**
@@ -940,7 +940,7 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
   - **Steps:**
     1. D1=A: check or set the healthcheck inside the existing `proxy:` block (H23); kamal-proxy healthchecks `/up` during deploy and rolls back on failure. Confirm `proxy.healthcheck.path` is `/up` (kamal-proxy's default when unset).
     2. Add an EXTERNAL uptime monitor (UptimeRobot/BetterStack/Healthchecks.io) on `https://<REGISTRY_DNS_NAME>/up` at 1-2 min with email/Slack alert.
-    3. Add a deeper liveness check: a cron/dead-man's-switch hitting `GET /v2/` (expects 401 + `Docker-Distribution-API-Version`; the ping always challenges, ADR-0004) so V2 breakage is detected.
+    3. Add a deeper liveness check: a cron/dead-man's-switch hitting `GET /v2/` (expects 401 + `Docker-Distribution-API-Version`; the ping always challenges, ADR-0010) so V2 breakage is detected.
     4. Do NOT overload `/up` with blob-FS/queue checks (would make a full volume fail deploys); surface those via H3 + B17.
     5. Document the monitor URL + alert channel here.
   - **Acceptance:** `curl -sf https://<REGISTRY_DNS_NAME>/up` → 200; stopping the container makes the external monitor alert within
@@ -1192,8 +1192,9 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
   - **Steps:** Add checklist steps asserting `curl -sI` of a manifest returns the correct vnd media type + `Docker-Content-Digest`, and an upload POST returns 202 with a `Location` header; optionally run `skopeo copy`/`crane pull` against the live host.
   - **Acceptance:** manifest GET headers + upload POST `Location`/202 verified; optional `skopeo`/`crane` succeed.
   - **Progress (2026-12-18):** ✅ Podman 6.2.1 (run with `--privileged`) and Skopeo 1.25.1 completed a pull without login
-    against Docker Compose with Caddy over plain HTTP, anonymous pull on, after ADR-0010
-    (`docs/designs/2026-12-17-runtime-issues-design.md` section 6; `docs/decisions/ADR-0010-empty-basic-credentials-for-anonymous-pulls.md`).
+    against Docker Compose with Caddy over plain HTTP, anonymous pull on, after ADR-0010 (result in
+    `docs/decisions/ADR-0010-empty-basic-credentials-for-anonymous-pulls.md`, Decision; the setup and the failing
+    result before the fix are in `docs/designs/2026-12-17-runtime-issues-design.md` section 6).
     Open: the header checks above, and the same pull against the live host.
   - **Depends on:** B12.
 
@@ -1220,7 +1221,7 @@ tasks reference them by ID (D1–D4 plus the smaller decisions D5–D9).
 | Google OAuth (`google_oauth` in `credentials.yml.enc`) | encrypted credentials | Sign in with Google → user + PAT identity | All logins fail; cannot mint PATs → no authenticated push |
 | `REGISTRY_ADMIN_EMAIL` | `deploy.yml` env.clear | Break-glass admin, checked on every request (ADR-0009); migrations read it only for ownerless repos | Unset or wrong: no one (or the wrong account) is admin; pushes still work (B13) |
 | `REGISTRY_HOST` | `deploy.yml` env.clear | `host[:port]` rendered in every `/help` docker command | `/help` shows `localhost:3000`; every copy-paste command wrong (B6/H29) |
-| `REGISTRY_ANONYMOUS_PULL` | `deploy.yml` env.clear | Toggles unauthenticated read (not `GET /v2/`, ADR-0004) | Defaults `true` → all repos world-readable via HTTP; one DB UPDATE per anonymous manifest pull (D3/H15) |
+| `REGISTRY_ANONYMOUS_PULL` | `deploy.yml` env.clear | Toggles unauthenticated read (not `GET /v2/`, ADR-0010) | Defaults `true` → all repos world-readable via HTTP; one DB UPDATE per anonymous manifest pull (D3/H15) |
 | `SOLID_QUEUE_IN_PUMA` | already `true` in `deploy.yml:50` | Runs recurring GC/retention/prune in Puma | If unset on single node, GC jobs never run → volume fills (B17) |
 | `RAILS_MAX_THREADS` | `deploy.yml` env.clear | Puma thread count AND SQLite pool `max_connections` (`PUMA_THREADS` is no longer read) | Unset → both 16; a value set only in `PUMA_THREADS` is ignored (H12) |
 | `MAX_REQUEST_BODY` | `deploy.yml` env.clear | Pins Thruster body cap to 0 (unlimited) | Default already 0 in 0.1.17; pin guards a future regression 413ing GB layers (H10) |
@@ -1307,7 +1308,7 @@ Run against the REAL host; check each off in this file.
 6. **Pull on a clean Docker.** `docker rmi …; docker pull <REGISTRY_DNS_NAME>/smoke/alpine:1` → succeeds; digest matches.
 7. **Web UI.** Pushed repo/tag appears at root + tag-history page; `TagEvent` actor = admin email.
 8. **Anonymous-pull matches D3.** OFF → `docker logout` then pull → 401; ON → anonymous `curl` of a manifest → 200 with no `PullEvent`
-   row, an authenticated pull → one `PullEvent` (per H6). Docker with the legacy image store needs `docker login` to pull either way (ADR-0004).
+   row, an authenticated pull → one `PullEvent` (per H6). Docker with the legacy image store needs `docker login` to pull either way (ADR-0010; first recorded in ADR-0004).
 9. **Protocol conformance (M12).** `curl -sI` of a manifest returns the correct `vnd.docker.distribution.manifest.v2+json` media type + `Docker-Content-Digest`; upload POST returns 202 with a `Location`. Optionally `skopeo copy`/`crane pull`.
 10. **Error sink (H8).** An unhandled error writes one `"event":"app_error"` line to the app log and
     `script/ops/error_watch.sh` alerts on it (use the fake receiver until real delivery is approved); the line carries
