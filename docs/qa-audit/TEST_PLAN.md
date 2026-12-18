@@ -18,11 +18,11 @@
 - **Preconditions**: service up.
 - **Steps**:
   1. Issue `GET /v2/` with no credentials.
-- **Expected**: `200 OK`, body `{}`, header `Docker-Distribution-API-Version: registry/2.0`.
+- **Expected**: no credentials → 401 + `WWW-Authenticate: Basic realm="Registry"` + `Docker-Distribution-API-Version: registry/2.0`; valid PAT → 200 + `{}` + `Docker-Distribution-API-Version: registry/2.0` (ADR-0010).
 - **Edge cases**:
-  - **e1**: anonymous call, anon pull enabled → 200 with version header.
+  - **e1**: anonymous call, anon pull enabled → 401 (the ping is not an anonymous endpoint, ADR-0010).
   - **e2**: anonymous call, anon pull disabled → 401 + `WWW-Authenticate: Basic realm="Registry"` + error code `UNAUTHORIZED`.
-  - **e3**: valid PAT in HTTP Basic, anon pull disabled → 200.
+  - **e3**: valid PAT in HTTP Basic, either anon pull setting → 200.
   - **e4**: invalid / expired PAT, anon pull disabled → 401.
   - **e5**: malformed `Authorization` header (e.g., Bearer token) → 401.
 
@@ -419,10 +419,10 @@
 - **Steps**: V2 request with bad creds.
 - **Expected**: 401 + `WWW-Authenticate: Basic realm="Registry"` + `{errors: [{code: "UNAUTHORIZED", ...}]}`.
 - **Edge cases**:
-  - **e1**: no Authorization header → 401.
+  - **e1**: no Authorization header on a request not eligible for anonymous read (see UC-AUTH-010) → 401.
   - **e2**: Bearer token provided → 401 (no bearer support).
   - **e3**: malformed Basic (unparseable base64) → 401.
-  - **e4**: empty email or PAT → 401 (early guard in `PatAuthenticator`).
+  - **e4**: empty email or PAT → 401 (early guard in `PatAuthenticator`); both empty Basic credentials are treated as an absent header on eligible anonymous reads (ADR-0010), otherwise 401.
   - **e5**: wrong email for PAT identity → `Auth::PatInvalid` → 401.
   - **e6**: case-mismatch email that normalizes equal → succeeds.
   - **e7**: valid email but unknown PAT → 401.
@@ -472,8 +472,9 @@
 - **Steps**: anonymous GET on whitelisted V2 endpoints.
 - **Expected**: 200 when `REGISTRY_ANONYMOUS_PULL_ENABLED=true`; 401 when false.
 - **Edge cases**:
-  - **e1**: whitelist = base index, catalog, tags list, manifests show, blobs show (+HEAD).
+  - **e1**: whitelist = catalog index, tags index, manifests show, blobs show (GET and HEAD); ping is excluded (ADR-0010).
   - **e2**: anonymous on a write endpoint (POST/PUT/PATCH/DELETE) → 401 regardless of flag.
+  - **e3**: with anon pull enabled, `Basic Og==` on an eligible anonymous read is treated as an absent header → 200; other Authorization headers are verified and return 401 if invalid (ADR-0010).
 
 ### UC-AUTH-011: First-pusher repo creation
 
@@ -553,7 +554,7 @@
 
 - **Preconditions**: SolidQueue running; orphan data exists.
 - **Steps**: trigger job (cron or manually).
-- **Expected**: Blobs with `references_count=0` removed from DB + FS; Manifests without Tags destroyed once `untagged_at` (last tag deleted or moved away, or digest-only store) is more than 24 hours old (ADR-0006); upload sessions idle for 24 hours cleaned.
+- **Expected**: Blobs with `references_count=0` removed from DB + FS; Manifests without Tags destroyed once `untagged_at` (last tag deleted or moved away, or digest-only store) is more than 24 hours old (ADR-0006); upload sessions idle for 24 hours cleaned; blob temporary files `blobs/*/*/*.tmp` with modification times older than 24 hours (`BlobStore::UPLOAD_TTL`) removed.
 - **Edge cases**:
   - **e1**: blob refs_count incremented mid-loop — reload before destroy re-checks and skips.
   - **e2**: batch interruption — next run continues (BATCH_SIZE=100).
