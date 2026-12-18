@@ -38,14 +38,11 @@ class RepositoriesController < ApplicationController
   end
 
   def destroy
-    # Decrementing shared-blob ref counts and destroying the repository must be
-    # atomic: a failure after the decrement loop would mass-undercount blobs
-    # shared with OTHER repositories and expose them to premature GC.
+    # Bulk reference decrements and deletion must be atomic to keep counts
+    # accurate for blobs shared with other repositories if deletion fails.
     ActiveRecord::Base.transaction do
-      @repository.manifests.includes(layers: :blob).find_each do |manifest|
-        manifest.layers.each { |layer| layer.blob.decrement!(:references_count) }
-      end
-
+      decrement_blob_references
+      delete_repository_children
       @repository.destroy!
     end
 
@@ -53,6 +50,34 @@ class RepositoriesController < ApplicationController
   end
 
   private
+
+  def decrement_blob_references
+    sql = <<~SQL
+      UPDATE blobs
+      SET references_count = COALESCE(blobs.references_count, 0) - layer_counts.count
+      FROM (
+        SELECT layers.blob_id, COUNT(*) AS count
+        FROM layers
+        JOIN manifests ON layers.manifest_id = manifests.id
+        WHERE manifests.repository_id = ?
+        GROUP BY layers.blob_id
+      ) AS layer_counts
+      WHERE blobs.id = layer_counts.blob_id
+    SQL
+    bind = ActiveRecord::Relation::QueryAttribute.new("repository_id", @repository.id, Manifest.type_for_attribute("repository_id"))
+    Blob.with_connection { |connection| connection.exec_update(sql, "Decrement blob references", [ bind ]) }
+  end
+
+  def delete_repository_children
+    manifests = Manifest.where(repository_id: @repository.id)
+    Tag.where(repository_id: @repository.id).delete_all
+    PullEvent.where(manifest_id: manifests.select(:id)).delete_all
+    Layer.where(manifest_id: manifests.select(:id)).delete_all
+    manifests.delete_all
+    TagEvent.where(repository_id: @repository.id).delete_all
+    BlobUpload.where(repository_id: @repository.id).delete_all
+    RepositoryMember.where(repository_id: @repository.id).delete_all
+  end
 
   def authorize_update!
     @repository = Repository.find_by!(name: params[:name])

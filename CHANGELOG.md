@@ -24,6 +24,8 @@ the prefix is `lite-registry-`. Entries for the next release collect under
   `500`; invalid UTF-8 bytes are rejected with `400 MANIFEST_INVALID`.
 - The cleanup job removes temporary blob files left by forced termination during
   finalization once they are older than 24 hours. No upgrade action is required.
+- Web repository deletion decrements blob reference counts and removes child
+  rows in bulk within one transaction to reduce database lock duration.
 
 ## lite-registry-v4.0.0 — 2026-12-17
 
