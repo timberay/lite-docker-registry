@@ -167,7 +167,7 @@
 
 ### RT-05 — 익명 내려받기
 
-이 절의 근거 파일은 `tmp/rt05/evidence/`에 있다.
+이 절의 근거 파일은 `tmp/rt05/evidence/`에 있었다. 이 폴더는 2026-12-18에 삭제했다.
 
 - 2026-12-18에 서버 커밋 `efbac5e866591435a1cd05aa83d79d083a9715af`를 Caddy 2.11.9가 앞단인 Docker Compose로 실행했다. `REGISTRY_ANONYMOUS_PULL=true`이며 시험 주소는 `http://caddy:18085`였다. 익명 매니페스트 조회의 200을 확인한 뒤 각 클라이언트에 빈 인증 파일을 사용했다. 근거는 `pull-environment.txt`와 `pull-seed-anon.http`다.
 - Podman 6.2.1의 이미지는 `quay.io/podman/stable@sha256:101e9b51a315c945d47329cce6adf233eef0fcc0837b88c4bfd499ad487f33d0`이었다. 기본 권한에서는 프로세스 복제 권한 오류(`cannot clone: Operation not permitted`, `cannot re-exec process`)로 기동 중 종료 코드 125를 반환했다. 관측된 요청은 없었고 판정은 **(라)**다. 해당 컨테이너만 `--privileged`로 다시 실행했다. 근거는 `podman-version.txt`, `podman-client.txt`, `podman-client-status.txt`, `podman-sequence.tsv`, `podman-capture.txt`다.
@@ -200,7 +200,7 @@ Kamal 앞단 프록시의 임시 저장 위치는 Docker Compose만 시험했으
 
 ### RT-04 — 저장소 삭제 중 동시 요청
 
-이 절의 근거 파일은 `tmp/rt04/evidence/`에 있다. **운영 규모는 미확인이며 가정한 규모**다.
+이 절의 근거 파일은 `tmp/rt04/evidence/`에 있었다. 이 폴더는 2026-12-18에 삭제했다. **운영 규모는 미확인이며 가정한 규모**다.
 
 - 2026-12-18에 서버 커밋 `87af1f6ebc33560b916e009e89000e144707c85d`를 Docker 29.1.3, Docker Compose 5.0.0, Caddy 2.11.9의 평문 HTTP(하이퍼텍스트 전송 규약) 구성으로 실행했다. 시험 주소는 `http://127.0.0.1:56291`이며 `REGISTRY_ANONYMOUS_PULL=false`다. 호스트는 Linux x86_64, Intel Core i7-8565U(논리 프로세서 8개), 메모리 15,541,556킬로바이트였고 Docker 저장소는 ext4 파일시스템 위의 overlay2였다. 운영 모드의 같은 앱 이미지(`sha256:256001ba949949c8456b67df95645919edf44b6242697c55f27ceb6a36d39000`)와 규모별 새 서버·볼륨을 사용했다. 근거는 `environment.txt`와 규모별 `image.txt`, `caddy-version.txt`다.
 - 별도 `bin/rails runner`에서 이메일이 검증된 구글 응답을 OmniAuth 시험 모드로 모의하고 `Rack::MockRequest`로 인증 콜백을 호출했다. 받은 암호화 세션 쿠키로 실제 Caddy 경유 루트 페이지를 열어 소유자 이메일, 갱신 쿠키와 요청 위조 방지 토큰을 확인했다. 근거는 규모별 `login.tsv`다.
@@ -261,7 +261,7 @@ Kamal 앞단 프록시의 임시 저장 위치는 Docker Compose만 시험했으
 
 **결정** — 2026-12-18 소유자가 이 실측 결과를 검토해 묶음 삭제를 구현하기로 정했다. 매니페스트 5,000개 규모에서는 삭제 중 동시 요청 60건, 20,000개 규모에서는 262건이 데이터베이스 잠금으로 실패했다. 구현안은 5.4절의 “구현할 경우의 안”을 따른다.
 
-**구현 후 재실측** — 근거 파일은 `tmp/rt04/evidence-after/`에 있다. 2026-12-18에 커밋 `445aeae95a220db1e50f220be41838a12f410a1c` 사본에 작업 트리의 `app/controllers/repositories_controller.rb`를 덮어써 실행했다. 구현 전 서버 커밋은 `87af1f6ebc33560b916e009e89000e144707c85d`이다. 덮어쓰기 전 파일의 SHA-256(256비트 해시)은 `b98ac9d0e8d48e52295f6ddeed1f9e5449116aa547cda98174b31e05ab2a2c34`이며, 작업 트리·서버 사본·세 규모의 실행 컨테이너 파일 해시는 모두 `bd3b297a8b377a6b188ff15d89e93155f4aeb7e1a9a9e1ced510469a483673c3`으로 일치했다. 세 컨테이너에서 애플리케이션의 데이터베이스 연결로 `SELECT sqlite_version()`을 실행한 결과는 모두 SQLite 3.54.1로 확인됐다. 근거는 `controller-hashes.txt`와 규모별 `sqlite-version.txt`다.
+**구현 후 재실측** — 근거 파일은 `tmp/rt04/evidence-after/`에 있었다. 이 폴더는 2026-12-18에 삭제했다. 2026-12-18에 커밋 `445aeae95a220db1e50f220be41838a12f410a1c` 사본에 작업 트리의 `app/controllers/repositories_controller.rb`를 덮어써 실행했다. 구현 전 서버 커밋은 `87af1f6ebc33560b916e009e89000e144707c85d`이다. 덮어쓰기 전 파일의 SHA-256(256비트 해시)은 `b98ac9d0e8d48e52295f6ddeed1f9e5449116aa547cda98174b31e05ab2a2c34`이며, 작업 트리·서버 사본·세 규모의 실행 컨테이너 파일 해시는 모두 `bd3b297a8b377a6b188ff15d89e93155f4aeb7e1a9a9e1ced510469a483673c3`으로 일치했다. 세 컨테이너에서 애플리케이션의 데이터베이스 연결로 `SELECT sqlite_version()`을 실행한 결과는 모두 SQLite 3.54.1로 확인됐다. 근거는 `controller-hashes.txt`와 규모별 `sqlite-version.txt`다.
 
 같은 호스트와 Docker Compose 운영 모드에서 기존 데이터 생성 방식과 동시 요청 부하로 재측정했다. 세 규모 모두 로그인과 생성 데이터의 검산을 마쳤으며, 삭제 응답은 302로 목적지가 `/`이고 삭제 대상 행은 0건, 블롭 참조 수 불일치도 0건이었다. 삭제 소요 시간과 삭제 중 동시 요청의 실패 합계를 비교했다. 근거는 규모별 `delete.tsv`와 `summary.tsv`다.
 
