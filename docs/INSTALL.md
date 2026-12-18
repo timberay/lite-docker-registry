@@ -158,6 +158,34 @@ see every transfer at local speed, so neither Thruster's 900 seconds nor Puma's
 983-second download (100 KiB/s) both completed, before and after the change. Keep
 free disk space on the server for the largest layers in flight, and expect a
 download to start only after kamal-proxy has read the whole layer from the app.
+See [Disk space during uploads](#disk-space-during-uploads) below.
+
+### Disk space during uploads
+
+Puma receives large request bodies in a temporary file in the app container's
+temporary directory (the path Ruby's `Dir.tmpdir` returns, which was `/tmp` in both
+measured setups and may differ if configured). The app appends the body to the upload
+session file `uploads/<uuid>/data` in the data volume and copies that file to a blob
+temporary file in the data volume during finalization. Kamal also buffers large
+request bodies in temporary files inside the kamal-proxy container. Disk usage in
+the Kamal setup was not measured.
+
+Measured on 2026-12-18 with Docker Compose behind Caddy, uploading one
+1,000,000,000-byte layer in each setup and sampling filesystem usage every second.
+The peak increases from the pre-upload baseline were as follows.
+
+- In the **default setup**, the app container's `/tmp` and the data volume share a
+  host filesystem. Total usage increased by 1,923,321,856 bytes (about 1.92 times
+  the layer size).
+- In the **separated setup**, `/tmp` is on its own `tmpfs` filesystem. Usage
+  increased by 1,000,001,536 bytes (about 1.00 times the layer size) on `/tmp` and
+  1,872,003,072 bytes (about 1.87 times the layer size) on the data volume
+  filesystem. Consider the two peaks separately, as they occurred at different times.
+
+Peaks shorter than one second may have been missed. Only one upload was measured at
+a time, so concurrent upload usage was not measured. The effect of other host
+writes could not be separated. See `docs/designs/2026-12-17-runtime-issues-design.md`,
+section 6, for the measurements.
 
 ### Write rate limit
 
