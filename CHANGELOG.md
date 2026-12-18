@@ -6,7 +6,7 @@ first. The 2.0.0 to 3.1.0 tags keep the `lite-docker-registry-` prefix; from 4.0
 the prefix is `lite-registry-`. Entries for the next release collect under
 `## Unreleased` until it is tagged.
 
-## Unreleased
+## lite-registry-v4.0.1 — 2026-12-18
 
 ### Changes
 

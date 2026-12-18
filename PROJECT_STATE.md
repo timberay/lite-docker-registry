@@ -1,17 +1,16 @@
 # PROJECT_STATE
 
 > Lifecycle Stage: Launch (since 2026-12-07)
-> Last Updated: 2026-12-18T15:20:00+09:00 by Tonny Kim (session: runtime-issues-rt)
+> Last Updated: 2026-12-18T16:00:00+09:00 by Tonny Kim (session: release-4.0.1)
 
 ## Current Phase
-Phase 6 — `lite-registry-v4.0.0` released 2026-12-17 (SemVer MAJOR: the project is
-renamed to `lite-registry`, repository `timberay/lite-registry`, with every runtime
-identifier; global admin follows `REGISTRY_ADMIN_EMAIL`; see `CHANGELOG.md` and
-`docs/INSTALL.md` → Upgrading → From 3.x to 4.0.0).
-Previous release: `lite-docker-registry-v3.1.0` (2026-12-12, SemVer MINOR).
-Runtime issues RT-01–RT-08 are done and unreleased (2026-12-18; `CHANGELOG.md` → Unreleased;
-design `docs/designs/2026-12-17-runtime-issues-design.md`, tasks
-`docs/tasks/2026-12-17-runtime-issues-task.md`). No open task; next feature cycle not started.
+Phase 6 — `lite-registry-v4.0.1` released 2026-12-18 (SemVer PATCH: the runtime-issue
+fixes RT-01–RT-08 and the `manifests.config_digest` index; no upgrade action beyond the
+usual update; see `CHANGELOG.md`, design `docs/designs/2026-12-17-runtime-issues-design.md`,
+tasks `docs/tasks/2026-12-17-runtime-issues-task.md`).
+Previous release: `lite-registry-v4.0.0` (2026-12-17, SemVer MAJOR: renamed to
+`lite-registry`; `docs/INSTALL.md` → Upgrading → From 3.x to 4.0.0).
+No open task; next feature cycle not started.
 
 ## Locked Decisions
 See `docs/decisions/README.md` for the index. Locked entries appear here as one-line pointers.
